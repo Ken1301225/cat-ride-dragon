@@ -1,0 +1,125 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { CodexAdapter } from '../src/server/adapters/codex-adapter.js';
+import { RunManager } from '../src/server/run-manager.js';
+import { RunStore } from '../src/server/run-store.js';
+import { createRiderServer, UI_RESOURCE_URI } from '../src/server/tools.js';
+
+const MOCK_CODEX = path.resolve(import.meta.dirname, 'fixtures/mock-codex.mjs');
+
+describe('Cat Ride Dragon MCP Server', () => {
+  const dirs: string[] = [];
+
+  async function setupClientServer() {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crd-mcp-'));
+    dirs.push(dataDir);
+    const store = new RunStore(dataDir);
+    store.loadAll();
+    const adapter = new CodexAdapter({
+      command: process.execPath,
+      baseArgs: [MOCK_CODEX],
+    });
+    const runManager = new RunManager(store, adapter);
+    const server = createRiderServer({
+      runManager,
+      loadAppHtml: () => '<!doctype html><html><body>Cat Ride Dragon Test UI</body></html>',
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    return { client, server, runManager };
+  }
+
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('serves the UI resource with text/html;profile=mcp-app MIME type', async () => {
+    const { client } = await setupClientServer();
+    const res = await client.readResource({ uri: UI_RESOURCE_URI });
+
+    expect(res.contents).toHaveLength(1);
+    expect(res.contents[0]!.mimeType).toBe('text/html;profile=mcp-app');
+    expect('text' in res.contents[0]! && res.contents[0]!.text).toContain('Cat Ride Dragon Test UI');
+  });
+
+  it('registers dragon_ride with a single aux_pane entrypoint and app-only tools with visibility app', async () => {
+    const { client } = await setupClientServer();
+    const list = await client.listTools();
+
+    const byName = new Map(list.tools.map((t) => [t.name, t]));
+    const ride = byName.get('dragon_ride');
+    expect(ride).toBeDefined();
+    const rideMeta = ride?._meta as Record<string, unknown>;
+    expect((rideMeta?.ui as Record<string, unknown>)?.resourceUri).toBe(UI_RESOURCE_URI);
+    const agyUi = rideMeta?.['com.google.antigravity/ui'] as { entrypoints?: Array<Record<string, unknown>> };
+    expect(agyUi?.entrypoints).toEqual([
+      { type: 'aux_pane', title: 'Cat Ride Dragon', hideFloatingComposer: true },
+    ]);
+
+    // Ensure no other tool duplicates aux_pane entrypoint
+    const toolsWithEntrypoints = list.tools.filter((t) => {
+      const m = t._meta as Record<string, unknown> | undefined;
+      return Boolean(m?.['com.google.antigravity/ui']);
+    });
+    expect(toolsWithEntrypoints.map((t) => t.name)).toEqual(['dragon_ride']);
+
+    for (const appTool of ['app_get_state', 'app_poll_run', 'app_send_dragon', 'app_stop_run']) {
+      const tool = byName.get(appTool);
+      expect(tool).toBeDefined();
+      const vis = ((tool?._meta as Record<string, unknown>)?.ui as Record<string, unknown>)?.visibility;
+      expect(vis).toEqual(['app']);
+    }
+  });
+
+  it('supports opening with {}, dispatching, waiting, and sending Tell Dragon turns', async () => {
+    const { client } = await setupClientServer();
+
+    const opened = await client.callTool({ name: 'dragon_ride', arguments: {} });
+    expect(opened.isError).toBeFalsy();
+
+    const dispatched = await client.callTool({
+      name: 'dragon_ride',
+      arguments: {
+        action: 'dispatch',
+        title: 'Demo task',
+        prompt: 'fast-task',
+        cwd: os.tmpdir(),
+        conversationId: 'conv-abc',
+      },
+    });
+    const dispatchData = dispatched.structuredContent as { activeRun?: { id: string } };
+    const runId = dispatchData.activeRun!.id;
+    expect(runId).toMatch(/^run-/);
+
+    const waited = await client.callTool({
+      name: 'dragon_wait',
+      arguments: { runId, timeoutSeconds: 10 },
+    });
+    const digest = waited.structuredContent as { runStatus: string; activeTurn?: { finalReply?: string } };
+    expect(digest.runStatus).toBe('idle');
+    expect(digest.activeTurn?.finalReply).toContain('Completed fast-task');
+
+    const userSend = await client.callTool({
+      name: 'app_send_dragon',
+      arguments: { runId, prompt: 'fast-task from user', mode: 'queue' },
+    });
+    expect(userSend.isError).toBeFalsy();
+
+    const waited2 = await client.callTool({
+      name: 'dragon_wait',
+      arguments: { runId, timeoutSeconds: 10 },
+    });
+    const digest2 = waited2.structuredContent as {
+      userInterventions: Array<{ prompt: string }>;
+    };
+    expect(digest2.userInterventions).toHaveLength(1);
+    expect(digest2.userInterventions[0]!.prompt).toBe('fast-task from user');
+  });
+});
