@@ -47,8 +47,13 @@ function mergePollIntoRun(prev: Run | null, poll: PollResponse): Run {
   };
 }
 
+function toFileUri(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
+}
+
 function formatShortCwd(cwd: string): string {
-  const parts = cwd.split('/').filter(Boolean);
+  const parts = cwd.split(/[/\\]/).filter(Boolean);
   if (parts.length <= 3) return cwd;
   return `…/${parts.slice(-3).join('/')}`;
 }
@@ -307,7 +312,7 @@ export const App: React.FC = () => {
       const result = await app.request(
         {
           method: 'com.google.antigravity/toggle-aux-pane',
-          params: { tabType: 'fileView', uri: `file://${file.path}` },
+          params: { tabType: 'fileView', uri: toFileUri(file.path) },
         } as unknown as Parameters<McpApp['request']>[0],
         TogglePaneResultSchema,
       );

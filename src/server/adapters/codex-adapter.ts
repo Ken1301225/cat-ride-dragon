@@ -70,7 +70,7 @@ export class CodexAdapter implements ExecutorAdapter {
   private readonly killGraceMs: number;
 
   constructor(config: CodexAdapterConfig = {}) {
-    this.command = config.command ?? 'codex';
+    this.command = config.command ?? (process.platform === 'win32' ? 'codex.cmd' : 'codex');
     this.baseArgs = config.baseArgs ?? [];
     this.killGraceMs = config.killGraceMs ?? 5000;
   }

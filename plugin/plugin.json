@@ -2,6 +2,7 @@
   "name": "cat-ride-dragon",
   "displayName": "Cat Ride Dragon",
   "version": "1.0.0",
+  "repository": "https://github.com/Ken1301225/cat-ride-dragon",
   "description": "Orchestrate Codex CLI (Dragon) from Gemini (Cat) with a live side-pane timeline showing Codex reasoning, commands, touched files, Cat-to-Dragon turns, and direct steering controls.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
