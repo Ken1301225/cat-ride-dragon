@@ -1,7 +1,8 @@
 export type ExecutorKind = 'codex';
+export type RunSource = 'managed' | 'external';
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type RunStatus = 'running' | 'idle' | 'error' | 'stopped';
-export type TurnSender = 'cat' | 'user';
+export type TurnSender = 'cat' | 'user' | 'external';
 export type TurnStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 export type QueueMode = 'queue' | 'interrupt';
 
@@ -64,6 +65,8 @@ export interface Turn {
 export interface Run {
   id: string;
   conversationId?: string;
+  source?: RunSource;
+  rolloutPath?: string;
   executor: ExecutorKind;
   title: string;
   cwd: string;
@@ -81,6 +84,7 @@ export interface Run {
 export interface RunSummary {
   id: string;
   conversationId?: string;
+  source?: RunSource;
   executor: ExecutorKind;
   title: string;
   cwd: string;

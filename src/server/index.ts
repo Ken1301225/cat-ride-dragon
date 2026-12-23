@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CodexAdapter } from './adapters/codex-adapter.js';
+import { CodexSessionScanner } from './adapters/codex-session-scanner.js';
 import { RunManager } from './run-manager.js';
 import { RunStore } from './run-store.js';
 import { createRiderServer } from './tools.js';
@@ -43,7 +44,8 @@ const store = new RunStore(dataDir);
 store.loadAll();
 
 const adapter = new CodexAdapter();
-const runManager = new RunManager(store, adapter);
+const scanner = new CodexSessionScanner();
+const runManager = new RunManager(store, adapter, scanner);
 const server = createRiderServer({ runManager, loadAppHtml });
 
 const transport = new StdioServerTransport();

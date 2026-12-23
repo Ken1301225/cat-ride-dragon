@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from '../src/server/adapters/codex-adapter.js';
+import { CodexSessionScanner } from '../src/server/adapters/codex-session-scanner.js';
 import { RunManager } from '../src/server/run-manager.js';
 import { RunStore } from '../src/server/run-store.js';
 
@@ -145,5 +146,87 @@ describe('RunManager', () => {
     expect(digest.runStatus).toBe('error');
     expect(digest.activeTurn?.status).toBe('failed');
     expect(digest.activeTurn?.errorMessage).toContain('Simulated failure');
+  });
+
+  it('discovers external background Codex sessions, streams updates via pollRun, and adopts on reply', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crd-manager-ext-'));
+    const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crd-sessions-ext-'));
+    dirs.push(dataDir, sessionsDir);
+
+    const rolloutPath = path.join(sessionsDir, '2026/12/23/rollout-ext-bg-001.jsonl');
+    fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
+    fs.writeFileSync(
+      rolloutPath,
+      [
+        {
+          timestamp: new Date().toISOString(),
+          type: 'session_meta',
+          payload: { session_id: 'mock-session-bg1', cwd: os.tmpdir() },
+        },
+        {
+          timestamp: new Date().toISOString(),
+          type: 'event_msg',
+          payload: { type: 'task_started', turn_id: 't1' },
+        },
+        {
+          timestamp: new Date().toISOString(),
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            turn_id: 't1',
+            item: {
+              type: 'UserMessage',
+              id: 'u1',
+              content: [{ type: 'text', text: 'Background task from terminal' }],
+            },
+          },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join('\n') + '\n',
+      'utf8',
+    );
+
+    const store = new RunStore(dataDir);
+    store.loadAll();
+    const adapter = new CodexAdapter({
+      command: process.execPath,
+      baseArgs: [MOCK_CODEX],
+    });
+    const scanner = new CodexSessionScanner({ sessionsDir, maxSessions: 10 });
+    const manager = new RunManager(store, adapter, scanner);
+
+    const state = manager.getState();
+    expect(state.runs).toHaveLength(1);
+    expect(state.activeRun?.id).toBe('ext-mock-session-bg1');
+    expect(state.activeRun?.source).toBe('external');
+    expect(state.activeRun?.status).toBe('running');
+
+    // Append completion to external rollout and verify pollRun streams the new event
+    const initialSeq = state.activeRun!.lastSeq;
+    fs.appendFileSync(
+      rolloutPath,
+      `${JSON.stringify({
+        timestamp: new Date().toISOString(),
+        type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 't1', last_agent_message: 'Background done' },
+      })}\n`,
+      'utf8',
+    );
+    const poll = manager.pollRun('ext-mock-session-bg1', initialSeq);
+    expect(poll.run.status).toBe('idle');
+    expect(poll.newEvents.length).toBeGreaterThan(0);
+
+    // Tell Dragon on the external run adopts it and resumes mock-session-bg1 without duplicating runs
+    manager.reply({
+      runId: 'ext-mock-session-bg1',
+      sender: 'user',
+      prompt: 'fast-task continue background',
+      mode: 'queue',
+    });
+    const digest = await manager.wait('ext-mock-session-bg1', 10);
+    expect(digest.runStatus).toBe('idle');
+    expect(digest.activeTurn?.finalReply).toContain('mock-session-bg1');
+    expect(manager.listRuns()).toHaveLength(1);
   });
 });

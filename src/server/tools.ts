@@ -264,7 +264,7 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
             : runs
                 .map(
                   (r) =>
-                    `- ${r.id} [${r.status}] "${r.title}" (${r.turnCount} turns, ${r.filesTouchedCount} files, cwd=${r.cwd})`,
+                    `- ${r.id} [${r.status}${r.source === 'external' ? ', background' : ''}] "${r.title}" (${r.turnCount} turns, ${r.filesTouchedCount} files, cwd=${r.cwd})`,
                 )
                 .join('\n');
         return {

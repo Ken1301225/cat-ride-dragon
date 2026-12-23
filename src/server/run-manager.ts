@@ -16,6 +16,7 @@ import type {
   WaitDigest,
 } from '../shared/types.js';
 import type { ParsedCodexSignal, TraceEventPayload } from './adapters/codex-parser.js';
+import type { CodexSessionScanner } from './adapters/codex-session-scanner.js';
 import type { ExecutorAdapter, RunningProcessHandle } from './adapters/types.js';
 import type { RunStore } from './run-store.js';
 
@@ -83,6 +84,7 @@ function toRunSummary(run: Run): RunSummary {
   return {
     id: run.id,
     conversationId: run.conversationId,
+    source: run.source ?? 'managed',
     executor: run.executor,
     title: run.title,
     cwd: run.cwd,
@@ -120,6 +122,7 @@ export class RunManager {
   constructor(
     private readonly store: RunStore,
     private readonly adapter: ExecutorAdapter,
+    private readonly scanner?: CodexSessionScanner,
   ) {}
 
   dispatch(params: DispatchParams): Run {
@@ -127,6 +130,7 @@ export class RunManager {
     const run: Run = {
       id: makeRunId(),
       conversationId: params.conversationId,
+      source: 'managed',
       executor: this.adapter.kind,
       title: params.title.trim() || 'Codex task',
       cwd: params.cwd,
@@ -158,7 +162,7 @@ export class RunManager {
   }
 
   reply(params: ReplyParams): { run: Run; turn: Turn } {
-    const run = this.requireRun(params.runId);
+    const run = this.requireOrAdoptRun(params.runId);
     const mode: QueueMode = params.mode ?? 'queue';
     const now = new Date().toISOString();
     const nextIndex = run.turns.length + 1;
@@ -285,16 +289,12 @@ export class RunManager {
   }
 
   getState(conversationId?: string, activeRunId?: string): AppStateSnapshot {
-    const allRuns = this.store.listRuns();
-    const scoped = conversationId
-      ? allRuns.filter((r) => r.conversationId === conversationId)
-      : allRuns;
-    const ordered = scoped.length > 0 ? [...scoped, ...allRuns.filter((r) => r.conversationId !== conversationId)] : allRuns;
+    const ordered = this.collectAllRuns(conversationId);
     const summaries = ordered.map(toRunSummary);
 
     let activeRun: Run | null = null;
     if (activeRunId) {
-      activeRun = this.store.getRun(activeRunId) ?? null;
+      activeRun = this.findRunAnywhere(activeRunId) ?? null;
     }
     if (!activeRun && ordered.length > 0) {
       activeRun = ordered[0] ?? null;
@@ -308,7 +308,7 @@ export class RunManager {
   }
 
   pollRun(runId: string, afterSeq: number): PollResponse {
-    const run = this.requireRun(runId);
+    const run = this.requireRunAnywhere(runId);
     const newEvents: TraceEvent[] = [];
     for (const turn of run.turns) {
       for (const evt of turn.events) {
@@ -327,16 +327,20 @@ export class RunManager {
       },
       newEvents,
       lastSeq: run.lastSeq,
-      runs: this.store.listRuns().map(toRunSummary),
+      runs: this.collectAllRuns(run.conversationId).map(toRunSummary),
     };
   }
 
   listRuns(conversationId?: string, limit?: number): RunSummary[] {
-    return this.store.listRuns(conversationId, limit).map(toRunSummary);
+    const all = this.collectAllRuns(conversationId).map(toRunSummary);
+    if (typeof limit === 'number' && limit > 0) {
+      return all.slice(0, limit);
+    }
+    return all;
   }
 
   inspectTurn(runId: string, turnId?: string, includeCommandOutput = true): TurnInspectResult {
-    const run = this.requireRun(runId);
+    const run = this.requireRunAnywhere(runId);
     const turn = turnId
       ? run.turns.find((t) => t.id === turnId)
       : run.turns[run.turns.length - 1];
@@ -353,6 +357,72 @@ export class RunManager {
       turn: toTurnHeader(turn),
       events,
     };
+  }
+
+  private collectAllRuns(conversationId?: string): Run[] {
+    const managed = this.store.listRuns();
+    const managedSessionIds = new Set<string>();
+    for (const r of managed) {
+      if (r.sessionId) managedSessionIds.add(r.sessionId);
+    }
+    const external = this.scanner ? this.scanner.scan(managedSessionIds) : [];
+    const combined = [...managed, ...external];
+
+    combined.sort((a, b) => {
+      // Prioritize actively running runs at the very top
+      const aRunning = a.status === 'running' ? 1 : 0;
+      const bRunning = b.status === 'running' ? 1 : 0;
+      if (aRunning !== bRunning) return bRunning - aRunning;
+
+      // Next prioritize runs belonging to the active conversation
+      if (conversationId) {
+        const aMatch = a.conversationId === conversationId ? 1 : 0;
+        const bMatch = b.conversationId === conversationId ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+      }
+
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+    return combined;
+  }
+
+  private findRunAnywhere(runId: string): Run | undefined {
+    const managed = this.store.getRun(runId);
+    if (managed) return managed;
+    if (!this.scanner) return undefined;
+    return this.scanner.getById(runId);
+  }
+
+  private requireRunAnywhere(runId: string): Run {
+    const run = this.findRunAnywhere(runId);
+    if (!run) {
+      throw new Error(`Run not found: ${runId}`);
+    }
+    return run;
+  }
+
+  private requireOrAdoptRun(runId: string): Run {
+    const managed = this.store.getRun(runId);
+    if (managed) return managed;
+
+    const ext = this.scanner?.getById(runId);
+    if (!ext) {
+      throw new Error(`Run not found: ${runId}`);
+    }
+    const adopted: Run = structuredClone(ext);
+    adopted.source = 'managed';
+    if (adopted.status === 'running') {
+      adopted.status = 'idle';
+      for (const t of adopted.turns) {
+        if (t.status === 'running') {
+          t.status = 'completed';
+          t.endedAt = t.endedAt ?? new Date().toISOString();
+        }
+      }
+    }
+    this.store.saveRun(adopted);
+    return adopted;
   }
 
   private hasPendingWork(run: Run): boolean {
