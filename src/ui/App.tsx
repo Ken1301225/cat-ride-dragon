@@ -15,6 +15,7 @@ import type {
   TraceEvent,
 } from '../shared/types.js';
 import { Composer } from './components/Composer.js';
+import { BrandIcon, RadarIcon, RefreshIcon } from './components/Icons.js';
 import { TurnCard } from './components/TurnCard.js';
 
 type ViewFilter = 'all' | 'comms' | 'files';
@@ -54,8 +55,8 @@ function toFileUri(filePath: string): string {
 
 function formatShortCwd(cwd: string): string {
   const parts = cwd.split(/[/\\]/).filter(Boolean);
-  if (parts.length <= 3) return cwd;
-  return `…/${parts.slice(-3).join('/')}`;
+  if (parts.length <= 2) return cwd;
+  return `…/${parts.slice(-2).join('/')}`;
 }
 
 function formatElapsed(startedAt?: string, nowMs?: number): string {
@@ -80,6 +81,8 @@ export const App: React.FC = () => {
   const [activeRun, setActiveRun] = useState<Run | null>(null);
   const [filter, setFilter] = useState<ViewFilter>('all');
   const [sending, setSending] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -89,7 +92,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
+    const t = setTimeout(() => setToast(null), 2800);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -138,7 +141,6 @@ export const App: React.FC = () => {
         setCanTellCat(Boolean(caps?.message));
         setConnected(true);
 
-        // Fetch initial state in case view opened without a fresh tool result
         try {
           const res = await app.callServerTool({
             name: 'app_get_state',
@@ -148,7 +150,7 @@ export const App: React.FC = () => {
             applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
           }
         } catch {
-          // Ignore initial fetch errors; polling will retry.
+          // Polling will retry.
         }
       })
       .catch(() => {
@@ -206,12 +208,12 @@ export const App: React.FC = () => {
       }
 
       if (!cancelled) {
-        const delay = activeRun?.status === 'running' ? 400 : 2500;
+        const delay = activeRun?.status === 'running' ? 400 : 2000;
         timer = setTimeout(() => void tick(), delay);
       }
     };
 
-    const initialDelay = activeRun?.status === 'running' ? 400 : 2500;
+    const initialDelay = activeRun?.status === 'running' ? 400 : 2000;
     timer = setTimeout(() => void tick(), initialDelay);
     return () => {
       cancelled = true;
@@ -225,13 +227,49 @@ export const App: React.FC = () => {
     const el = bodyRef.current;
     if (el && pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      setShowScrollBtn(false);
+    } else if (el && activeRun?.status === 'running') {
+      setShowScrollBtn(true);
     }
-  }, [activeRun?.lastSeq, activeRun?.turns.length, filter]);
+  }, [activeRun?.lastSeq, activeRun?.turns.length, activeRun?.status, filter]);
 
   const handleScroll = () => {
     const el = bodyRef.current;
     if (!el) return;
-    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    pinnedToBottomRef.current = atBottom;
+    if (atBottom) setShowScrollBtn(false);
+  };
+
+  const scrollToBottom = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    setShowScrollBtn(false);
+  };
+
+  const handleRefresh = async () => {
+    const app = appRef.current;
+    if (!app) return;
+    setRefreshing(true);
+    try {
+      const res = await app.callServerTool({
+        name: 'app_get_state',
+        arguments: {
+          conversationId: conversationIdRef.current,
+          activeRunId: activeRunIdRef.current ?? undefined,
+        },
+      });
+      if (res.structuredContent) {
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+      }
+      showToast('Synced managed & background Codex sessions');
+    } catch (err) {
+      showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const handleSelectRun = async (runId: string) => {
@@ -244,6 +282,7 @@ export const App: React.FC = () => {
       });
       if (res.structuredContent) {
         applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+        pinnedToBottomRef.current = true;
       }
     } catch (err) {
       showToast(`Failed to switch run: ${err instanceof Error ? err.message : String(err)}`);
@@ -272,7 +311,9 @@ export const App: React.FC = () => {
     if (!app) return;
     setSending(true);
     try {
-      const prefix = activeRun ? `[Cat Ride Dragon · "${activeRun.title}" (${activeRun.id})]\n` : '[Cat Ride Dragon]\n';
+      const prefix = activeRun
+        ? `[Cat Ride Dragon · "${activeRun.title}" (${activeRun.id})]\n`
+        : '[Cat Ride Dragon]\n';
       await app.sendMessage({
         role: 'user',
         content: [{ type: 'text', text: `${prefix}${message}` }],
@@ -324,6 +365,27 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCopyText = useCallback(
+    (text: string, label: string) => {
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => showToast(`Copied ${label}`))
+          .catch(() => showToast(`${label}: ${text.slice(0, 40)}`));
+      } else {
+        showToast(`${label}: ${text.slice(0, 40)}`);
+      }
+    },
+    [showToast],
+  );
+
+  const groupedRuns = useMemo(() => {
+    const live = runs.filter((r) => r.status === 'running');
+    const managed = runs.filter((r) => r.status !== 'running' && r.source !== 'external');
+    const external = runs.filter((r) => r.status !== 'running' && r.source === 'external');
+    return { live, managed, external };
+  }, [runs]);
+
   const aggregatedFiles = useMemo(() => {
     if (!activeRun) return [] as Array<{ file: FileTouch; turnIndex: number }>;
     const byPath = new Map<string, { file: FileTouch; turnIndex: number }>();
@@ -345,52 +407,79 @@ export const App: React.FC = () => {
   }, [activeRun]);
 
   const activeRunningTurn = activeRun?.turns.find((t) => t.status === 'running');
+  const livePhase = useMemo(() => {
+    if (!activeRunningTurn) return '';
+    const last = activeRunningTurn.events[activeRunningTurn.events.length - 1];
+    if (!last) return 'Working…';
+    if (last.kind === 'command' && last.command) return `$ ${last.command}`;
+    return last.summary;
+  }, [activeRunningTurn]);
+
+  const isExternal = activeRun?.source === 'external';
 
   return (
     <div className="crd-shell">
       <header className="crd-header">
         <div className="crd-header-top">
-          <div className="crd-brand">
-            <svg className="crd-brand-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 17C5.5 11.5 9.5 8 15.5 7.5C17.8 7.3 19.5 8.5 20.5 10.2C18.4 10.1 17 11 16.5 12.6C18.3 13 19.8 14.3 20.5 16.2C17.5 16.5 14.8 17.8 12.6 19.5C9.5 19.2 6.5 18.4 4 17Z"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M9 11.5L9.5 6.8L12 8.8L14.5 6.8L15 11.5"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>Cat Ride Dragon</span>
+          <div className="crd-brand" title="Cat Ride Dragon">
+            <BrandIcon className="crd-brand-icon" />
           </div>
 
-          {runs.length > 0 && (
+          {runs.length > 0 ? (
             <select
               className="crd-run-select"
-              aria-label="Select run"
+              aria-label="Select Codex run"
               value={activeRun?.id ?? ''}
               onChange={(e) => void handleSelectRun(e.target.value)}
             >
-              {runs.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.status === 'running' ? '● ' : ''}
-                  {r.title} ({r.turnCount}t)
-                </option>
-              ))}
+              {groupedRuns.live.length > 0 && (
+                <optgroup label="● Live / Running">
+                  {groupedRuns.live.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      ● {r.source === 'external' ? '[BG] ' : ''}
+                      {r.title} ({r.turnCount}t)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {groupedRuns.managed.length > 0 && (
+                <optgroup label="Cat ↔ Dragon (Managed)">
+                  {groupedRuns.managed.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.title} ({r.turnCount}t)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {groupedRuns.external.length > 0 && (
+                <optgroup label="Background Codex (~/.codex)">
+                  {groupedRuns.external.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      [BG] {r.title} ({r.turnCount}t)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
+          ) : (
+            <span className="crd-brand-title">Cat Ride Dragon</span>
           )}
+
+          <button
+            type="button"
+            className={`crd-icon-btn ${refreshing ? 'spinning' : ''}`}
+            title="Rescan managed & background Codex sessions"
+            onClick={() => void handleRefresh()}
+          >
+            <RefreshIcon className="crd-icon-sm" />
+          </button>
 
           {activeRun && (
             <span className={`crd-status-pill ${activeRun.status}`}>
               <span className={`crd-dot ${activeRun.status === 'running' ? 'pulse' : ''}`} />
               <span>
                 {activeRun.status === 'running'
-                  ? `Running ${formatElapsed(activeRunningTurn?.startedAt, nowMs)}`
+                  ? formatElapsed(activeRunningTurn?.startedAt, nowMs) || 'Live'
                   : activeRun.status}
               </span>
             </span>
@@ -401,17 +490,30 @@ export const App: React.FC = () => {
           <>
             <div className="crd-meta-row">
               <div className="crd-meta-left">
-                <span>{activeRun.executor}</span>
-                <span>·</span>
-                <span>{activeRun.sandbox}</span>
-                <span>·</span>
+                <span className={`crd-source-chip ${isExternal ? 'external' : 'managed'}`}>
+                  {isExternal ? 'Background' : 'Managed'}
+                </span>
+                {activeRun.model && <span className="crd-meta-chip">{activeRun.model}</span>}
+                <span className="crd-meta-chip">{activeRun.sandbox}</span>
                 <span className="crd-cwd" title={activeRun.cwd}>
                   {formatShortCwd(activeRun.cwd)}
                 </span>
               </div>
-              {totalTokens > 0 && (
-                <span className="crd-tokens">{(totalTokens / 1000).toFixed(1)}k tok</span>
-              )}
+              <div className="crd-meta-right">
+                {activeRun.sessionId && (
+                  <button
+                    type="button"
+                    className="crd-session-chip"
+                    title={`Click to copy session ID: ${activeRun.sessionId}`}
+                    onClick={() => handleCopyText(activeRun.sessionId!, 'Session ID')}
+                  >
+                    {activeRun.sessionId.slice(0, 8)}
+                  </button>
+                )}
+                {totalTokens > 0 && (
+                  <span className="crd-tokens">{(totalTokens / 1000).toFixed(1)}k</span>
+                )}
+              </div>
             </div>
 
             <div className="crd-toolbar">
@@ -439,7 +541,7 @@ export const App: React.FC = () => {
                 </button>
               </div>
 
-              {activeRun.status === 'running' && (
+              {activeRun.status === 'running' && !isExternal && (
                 <button type="button" className="crd-stop-btn" onClick={() => void handleStop()}>
                   ■ Stop
                 </button>
@@ -449,16 +551,37 @@ export const App: React.FC = () => {
         )}
       </header>
 
+      {activeRun?.status === 'running' && (
+        <div className="crd-live-bar">
+          <div className="crd-live-shimmer" />
+          <span className="crd-dot pulse crd-live-dot" />
+          <span className="crd-live-text" title={livePhase}>
+            {livePhase || 'Codex is working…'}
+          </span>
+        </div>
+      )}
+
+      {isExternal && (
+        <div className="crd-external-banner">
+          <RadarIcon className="crd-icon-xs" />
+          <span>
+            Live from <code>~/.codex/sessions/</code> — use <strong>Tell Dragon</strong> to resume &amp; steer directly.
+          </span>
+        </div>
+      )}
+
       <main className="crd-body" ref={bodyRef} onScroll={handleScroll}>
         {!activeRun ? (
           <div className="crd-empty">
+            <BrandIcon className="crd-empty-icon" />
             <h3>Ready to ride</h3>
             <p>
-              Ask Gemini (Cat) to delegate a coding task to Codex (Dragon). Live reasoning,
-              commands, file edits, and Cat ↔ Dragon messages will stream here automatically.
+              Ask Gemini (Cat) to delegate a task to Codex (Dragon), or click{' '}
+              <strong>Refresh</strong> to load any background session from{' '}
+              <code>~/.codex/sessions/</code>.
             </p>
             <p>
-              Example: <code>&quot;Have Codex refactor auth.ts and run tests&quot;</code>
+              Try: <code>&quot;Have Codex refactor auth.ts and run tests&quot;</code>
             </p>
           </div>
         ) : filter === 'files' ? (
@@ -477,28 +600,44 @@ export const App: React.FC = () => {
                 >
                   <span className="crd-file-row-path">{file.displayPath}</span>
                   <span className="crd-file-row-meta">
+                    {(file.additions !== undefined || file.deletions !== undefined) && (
+                      <span className="crd-diff-nums">
+                        {file.additions ? <span className="add">+{file.additions}</span> : null}
+                        {file.deletions ? <span className="del">-{file.deletions}</span> : null}
+                      </span>
+                    )}
                     <span className={`crd-file-action ${file.action}`}>{file.action}</span>
-                    <span>Turn {turnIndex}</span>
+                    <span>#{turnIndex}</span>
                   </span>
                 </button>
               ))}
             </div>
           )
         ) : (
-          activeRun.turns.map((turn) => (
-            <TurnCard
-              key={turn.id}
-              turn={turn}
-              commsOnly={filter === 'comms'}
-              nowMs={nowMs}
-              onOpenFile={(file) => void handleOpenFile(file)}
-            />
-          ))
+          <div className="crd-timeline">
+            {activeRun.turns.map((turn) => (
+              <TurnCard
+                key={turn.id}
+                turn={turn}
+                commsOnly={filter === 'comms'}
+                nowMs={nowMs}
+                onOpenFile={(file) => void handleOpenFile(file)}
+                onCopyText={handleCopyText}
+              />
+            ))}
+          </div>
         )}
       </main>
 
+      {showScrollBtn && (
+        <button type="button" className="crd-scroll-pill" onClick={scrollToBottom}>
+          ↓ Jump to live
+        </button>
+      )}
+
       <Composer
         hasActiveRun={Boolean(activeRun)}
+        isExternal={Boolean(isExternal)}
         isRunning={activeRun?.status === 'running'}
         canTellCat={canTellCat}
         sending={sending}
