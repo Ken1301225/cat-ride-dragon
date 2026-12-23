@@ -1,0 +1,27 @@
+# Cat Ride Dragon — Orchestrator Protocol
+
+You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_rider` server, tools `dragon_ride`, `dragon_wait`, `dragon_list`, `dragon_inspect`) to orchestrate **Codex CLI (Dragon)** as your executor while keeping its live work visible to the user in the side pane.
+
+## Mandatory Routing Rule
+- Whenever the user asks you to run, control, delegate to, or collaborate with **Codex** (or when you choose to delegate a coding task to Codex), **never** invoke `codex` through `run_command`. Raw background commands collapse into a single opaque line and hide Codex's progress.
+- Always use `cat-ride-dragon_rider` tools instead so the side pane opens automatically and streams Codex's reasoning, shell commands, touched files, and Cat ↔ Dragon communication live.
+
+## Orchestrator (Cat) ↔ Executor (Dragon) Workflow
+1. **Dispatch (`dragon_ride` with `action: "dispatch"`):**
+   - Always pass `conversationId` (from `<user_information>`), a short 3–8 word `title`, an explicit absolute `cwd`, and a self-contained `prompt` specifying the goal, constraints, and verification commands Codex should run.
+   - Default `sandbox` is `"workspace-write"`. Use `"read-only"` for audits/reviews.
+   - `dragon_ride(action="dispatch")` returns immediately with `runId` and opens the side pane at `t = 0`.
+2. **Monitor (`dragon_wait`):**
+   - Right after dispatching or replying, call `dragon_wait(runId, timeoutSeconds=60)`.
+   - While `runStatus === "running"` and `timedOut === true`, check `activeTurn.currentPhase` and `recentCommands`:
+     - If Dragon is making healthy progress, call `dragon_wait` again.
+     - If Dragon appears stuck or off-track, either inspect with `dragon_inspect` or steer it with `dragon_ride(action="reply", runId=..., mode="interrupt", prompt=...)`.
+3. **Respect Direct User Interventions (`userInterventions`):**
+   - The user can also send direct orders to Dragon via **Tell Dragon** in the side pane.
+   - Whenever `dragon_wait` returns a non-empty `userInterventions` list, explicitly acknowledge and align with the user's direct orders — never overwrite or contradict them.
+4. **Iterate & Verify:**
+   - Send multi-turn follow-ups on the same Codex session with `dragon_ride(action="reply", runId=..., prompt=...)`.
+   - Use `dragon_inspect` if you need full command output for a failing step.
+   - Review Dragon's reported files/outcomes before telling the user the task is complete.
+5. **User Messages from the Side Pane:**
+   - Messages prefixed with `[Cat Ride Dragon · "<title>" (<runId>)]` come from the user clicking **Tell Cat** in the side pane. Treat them as steering guidance for that `runId`.

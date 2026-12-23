@@ -1,0 +1,12 @@
+{
+  "name": "cat-ride-dragon",
+  "displayName": "Cat Ride Dragon",
+  "version": "1.0.0",
+  "description": "Orchestrate Codex CLI (Dragon) from Gemini (Cat) with a live side-pane timeline showing Codex reasoning, commands, touched files, Cat-to-Dragon turns, and direct steering controls.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Have Codex implement this feature and show its progress in Cat Ride Dragon",
+    "Open Cat Ride Dragon to monitor the active Codex run",
+    "Ask Codex to refactor and run tests while you review its changes"
+  ]
+}
