@@ -1,0 +1,166 @@
+export type ExecutorKind = 'codex';
+export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
+export type RunStatus = 'running' | 'idle' | 'error' | 'stopped';
+export type TurnSender = 'cat' | 'user';
+export type TurnStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+export type QueueMode = 'queue' | 'interrupt';
+
+export interface TokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  reasoningOutputTokens?: number;
+}
+
+export interface FileTouch {
+  path: string;
+  displayPath: string;
+  action: 'created' | 'modified' | 'deleted' | 'unknown';
+  additions?: number;
+  deletions?: number;
+}
+
+export type TraceEventKind =
+  | 'status'
+  | 'reasoning'
+  | 'command'
+  | 'file_change'
+  | 'agent_message'
+  | 'usage'
+  | 'error'
+  | 'raw';
+
+export interface TraceEvent {
+  seq: number;
+  turnId: string;
+  ts: string;
+  kind: TraceEventKind;
+  itemId?: string;
+  status?: 'in_progress' | 'completed' | 'failed';
+  summary: string;
+  detail?: string;
+  command?: string;
+  exitCode?: number;
+  files?: FileTouch[];
+}
+
+export interface Turn {
+  id: string;
+  index: number;
+  sender: TurnSender;
+  prompt: string;
+  status: TurnStatus;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  finalReply?: string;
+  errorMessage?: string;
+  filesTouched: FileTouch[];
+  tokenUsage?: TokenUsage;
+  events: TraceEvent[];
+  seenByCat: boolean;
+}
+
+export interface Run {
+  id: string;
+  conversationId?: string;
+  executor: ExecutorKind;
+  title: string;
+  cwd: string;
+  sandbox: SandboxMode;
+  model?: string;
+  worktree?: boolean;
+  sessionId?: string;
+  status: RunStatus;
+  createdAt: string;
+  updatedAt: string;
+  lastSeq: number;
+  turns: Turn[];
+}
+
+export interface RunSummary {
+  id: string;
+  conversationId?: string;
+  executor: ExecutorKind;
+  title: string;
+  cwd: string;
+  sandbox: SandboxMode;
+  model?: string;
+  sessionId?: string;
+  status: RunStatus;
+  createdAt: string;
+  updatedAt: string;
+  turnCount: number;
+  filesTouchedCount: number;
+  lastSeq: number;
+  activeTurnStatus?: TurnStatus;
+  activeTurnStartedAt?: string;
+}
+
+export interface TurnHeader {
+  id: string;
+  index: number;
+  sender: TurnSender;
+  prompt: string;
+  status: TurnStatus;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  finalReply?: string;
+  errorMessage?: string;
+  filesTouched: FileTouch[];
+  tokenUsage?: TokenUsage;
+  seenByCat: boolean;
+}
+
+export interface AppStateSnapshot {
+  runs: RunSummary[];
+  activeRun: Run | null;
+  conversationId?: string;
+}
+
+export interface PollResponse {
+  run: Omit<Run, 'turns'> & { turns: TurnHeader[] };
+  newEvents: TraceEvent[];
+  lastSeq: number;
+  runs: RunSummary[];
+}
+
+export interface UserInterventionDigest {
+  turnId: string;
+  index: number;
+  prompt: string;
+  status: TurnStatus;
+  finalReply?: string;
+  errorMessage?: string;
+  filesTouched: FileTouch[];
+}
+
+export interface WaitDigest {
+  runId: string;
+  title: string;
+  runStatus: RunStatus;
+  sessionId?: string;
+  timedOut: boolean;
+  activeTurn: {
+    id: string;
+    index: number;
+    sender: TurnSender;
+    status: TurnStatus;
+    elapsedMs: number;
+    currentPhase: string;
+    recentCommands: Array<{ command: string; status?: string; exitCode?: number }>;
+    filesTouched: FileTouch[];
+    finalReply?: string;
+    errorMessage?: string;
+  } | null;
+  queuedCount: number;
+  userInterventions: UserInterventionDigest[];
+  guidanceHint: string;
+}
+
+export interface TurnInspectResult {
+  runId: string;
+  turn: TurnHeader;
+  events: TraceEvent[];
+}
