@@ -14,9 +14,10 @@ import { DiffView, MarkdownText } from './MarkdownText.js';
 
 interface TurnCardProps {
   turn: Turn;
-  commsOnly: boolean;
+  showTraces: boolean;
   nowMs: number;
   onOpenFile: (file: FileTouch) => void;
+  onOpenLink: (url: string) => void;
   onCopyText: (text: string, label: string) => void;
 }
 
@@ -27,38 +28,53 @@ function formatDuration(ms: number): string {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-function consolidateEvents(events: TraceEvent[]): TraceEvent[] {
-  const out: TraceEvent[] = [];
+function splitTurnEvents(turn: Turn): {
+  traceItems: TraceEvent[];
+  commentary: TraceEvent[];
+} {
+  const traceItems: TraceEvent[] = [];
+  const commentary: TraceEvent[] = [];
   const byItemId = new Map<string, number>();
 
-  for (const evt of events) {
-    if (evt.kind === 'agent_message' && evt.status === 'completed') {
+  for (const evt of turn.events) {
+    if (evt.kind === 'agent_message') {
+      const body = (evt.detail ?? evt.summary ?? '').trim();
+      const finalBody = (turn.finalReply ?? '').trim();
+      // Preserve intermediate Dragon narrative updates so they render cleanly in Dialogue
+      if (body && body !== finalBody) {
+        if (!commentary.some((c) => (c.detail ?? c.summary).trim() === body)) {
+          commentary.push(evt);
+        }
+      }
       continue;
     }
+
     if (evt.itemId) {
       const existingIdx = byItemId.get(evt.itemId);
       if (existingIdx !== undefined) {
-        out[existingIdx] = evt;
+        traceItems[existingIdx] = evt;
         continue;
       }
-      byItemId.set(evt.itemId, out.length);
+      byItemId.set(evt.itemId, traceItems.length);
     }
-    out.push(evt);
+    traceItems.push(evt);
   }
-  return out;
+
+  return { traceItems, commentary };
 }
 
 export const TurnCard: React.FC<TurnCardProps> = ({
   turn,
-  commsOnly,
+  showTraces,
   nowMs,
   onOpenFile,
+  onOpenLink,
   onCopyText,
 }) => {
   const [manualFold, setManualFold] = useState<boolean | null>(null);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<number, boolean>>({});
 
-  const traceItems = useMemo(() => consolidateEvents(turn.events), [turn.events]);
+  const { traceItems, commentary } = useMemo(() => splitTurnEvents(turn), [turn]);
 
   const isRunning = turn.status === 'running';
   const traceExpanded = manualFold !== null ? !manualFold : isRunning;
@@ -83,61 +99,94 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   if (stats.thoughts > 0) summaryParts.push(`${stats.thoughts} thought${stats.thoughts === 1 ? '' : 's'}`);
   if (stats.commands > 0) summaryParts.push(`${stats.commands} cmd${stats.commands === 1 ? '' : 's'}`);
   if (stats.files > 0) summaryParts.push(`${stats.files} file${stats.files === 1 ? '' : 's'}`);
-  if (stats.errors > 0) summaryParts.push(`${stats.errors} warn/err`);
-  if (summaryParts.length === 0) summaryParts.push(`${traceItems.length} event${traceItems.length === 1 ? '' : 's'}`);
+  if (stats.errors > 0) summaryParts.push(`${stats.errors} alert${stats.errors === 1 ? '' : 's'}`);
+  if (summaryParts.length === 0) summaryParts.push(`${traceItems.length} step${traceItems.length === 1 ? '' : 's'}`);
 
   const toggleOutput = (seq: number) => {
     setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
   };
 
-  const senderLabel =
+  const senderTitle =
     turn.sender === 'cat'
-      ? 'Cat → Dragon'
+      ? 'Cat'
       : turn.sender === 'user'
-        ? 'You → Dragon'
-        : 'Background → Dragon';
+        ? 'You'
+        : 'Background';
 
-  const replyTarget =
-    turn.sender === 'cat' ? 'Cat' : turn.sender === 'user' ? 'You' : 'Session';
+  const senderRole =
+    turn.sender === 'cat'
+      ? 'Orchestrator'
+      : turn.sender === 'user'
+        ? 'Direct order'
+        : 'External prompt';
 
   return (
-    <article className={`crd-turn sender-${turn.sender} ${isRunning ? 'is-live' : ''}`}>
-      <div className="crd-turn-head">
-        <div className="crd-turn-who">
-          <span className={`crd-sender-tag ${turn.sender}`}>
-            {turn.sender === 'cat' ? (
-              <CatIcon className="crd-icon-xs" />
-            ) : turn.sender === 'external' ? (
-              <RadarIcon className="crd-icon-xs" />
-            ) : (
-              <DragonIcon className="crd-icon-xs" />
-            )}
-            <span>{senderLabel}</span>
-          </span>
-          <span className="crd-turn-num">#{turn.index}</span>
+    <article className={`crd-turn ${isRunning ? 'is-live' : ''}`}>
+      {/* Sender Message Block */}
+      <div className={`crd-msg crd-msg-prompt sender-${turn.sender}`}>
+        <div className="crd-msg-head">
+          <div className="crd-msg-author">
+            <span className={`crd-avatar ${turn.sender}`}>
+              {turn.sender === 'cat' ? (
+                <CatIcon className="crd-icon-xs" />
+              ) : turn.sender === 'external' ? (
+                <RadarIcon className="crd-icon-xs" />
+              ) : (
+                <DragonIcon className="crd-icon-xs" />
+              )}
+            </span>
+            <span className="crd-author-name">{senderTitle}</span>
+            <span className="crd-author-role">{senderRole}</span>
+            <span className="crd-turn-num">#{turn.index}</span>
+          </div>
+
+          <div className="crd-turn-meta">
+            {turn.startedAt && <span className="crd-duration">{formatDuration(durationMs)}</span>}
+            <span className={`crd-turn-status ${turn.status}`}>
+              {turn.status === 'running' && <span className="crd-spinner" aria-hidden="true" />}
+              {turn.status === 'running'
+                ? 'Running'
+                : turn.status === 'completed'
+                  ? 'Done'
+                  : turn.status === 'queued'
+                    ? 'Queued'
+                    : turn.status === 'interrupted'
+                      ? 'Stopped'
+                      : 'Failed'}
+            </span>
+          </div>
         </div>
-        <div className="crd-turn-meta">
-          {turn.startedAt && <span className="crd-duration">{formatDuration(durationMs)}</span>}
-          <span className={`crd-turn-status ${turn.status}`}>
-            {turn.status === 'running' && <span className="crd-spinner" aria-hidden="true" />}
-            {turn.status === 'running'
-              ? 'Live'
-              : turn.status === 'completed'
-                ? 'Done'
-                : turn.status === 'queued'
-                  ? 'Queued'
-                  : turn.status === 'interrupted'
-                    ? 'Stopped'
-                    : 'Failed'}
-          </span>
+
+        <div className="crd-msg-body">
+          <MarkdownText
+            text={turn.prompt}
+            onOpenLink={onOpenLink}
+            onCopyCode={(code) => onCopyText(code, 'code block')}
+          />
         </div>
       </div>
 
-      <div className="crd-prompt">
-        <MarkdownText text={turn.prompt} />
-      </div>
+      {/* Intermediate Dragon Commentary (live progress notes rendered cleanly as Markdown) */}
+      {commentary.length > 0 && (
+        <div className="crd-commentary-list">
+          {commentary.map((evt) => (
+            <div key={evt.seq} className="crd-commentary-item">
+              <span className="crd-commentary-dot" aria-hidden="true" />
+              <div className="crd-commentary-body">
+                <MarkdownText
+                  text={evt.detail ?? evt.summary}
+                  className="crd-md-subtle"
+                  onOpenLink={onOpenLink}
+                  onCopyCode={(code) => onCopyText(code, 'code block')}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
-      {!commsOnly && traceItems.length > 0 && (
+      {/* Quiet Collapsible Activity Drawer */}
+      {showTraces && traceItems.length > 0 && (
         <div className="crd-trace-wrap">
           <button
             type="button"
@@ -146,10 +195,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
           >
             <span className="crd-trace-toggle-left">
               <span className="crd-caret">{traceExpanded ? '▾' : '▸'}</span>
-              <span className="crd-trace-title">{isRunning ? 'Live Trace' : 'Execution Trace'}</span>
+              <span className="crd-trace-title">{isRunning ? 'Live Activity' : 'Activity'}</span>
               <span className="crd-trace-summary-pills">{summaryParts.join(' · ')}</span>
             </span>
-            <span className="crd-trace-action">{traceExpanded ? 'Collapse' : 'Expand'}</span>
+            <span className="crd-trace-action">{traceExpanded ? 'Hide' : 'Inspect'}</span>
           </button>
 
           {traceExpanded && (
@@ -177,15 +226,19 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                           <span className="crd-bullet">•</span>
                         )}
                       </span>
-                      <span className={`crd-trace-summary ${isCmd ? 'crd-trace-cmd' : ''}`}>
+                      <div className={`crd-trace-summary ${isCmd ? 'crd-trace-cmd' : ''}`}>
                         {isCmd ? (
                           evt.command || evt.summary
                         ) : evt.kind === 'reasoning' ? (
-                          <MarkdownText text={evt.summary} className="crd-md-compact" />
+                          <MarkdownText
+                            text={evt.detail && evt.detail.length <= 280 ? evt.detail : evt.summary}
+                            className="crd-md-compact"
+                            onOpenLink={onOpenLink}
+                          />
                         ) : (
                           evt.summary
                         )}
-                      </span>
+                      </div>
                       {isCmd && (
                         <span
                           className={`crd-exit-pill ${
@@ -200,15 +253,19 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                             ? 'running'
                             : evt.exitCode !== undefined
                               ? evt.exitCode === 0
-                                ? '✓ 0'
-                                : `✕ ${evt.exitCode}`
+                                ? '0'
+                                : `exit ${evt.exitCode}`
                               : evt.status ?? 'done'}
                         </span>
                       )}
                     </div>
 
                     {hasDetail &&
-                      (isCmd || isFileChange || evt.kind === 'error' || evt.kind === 'raw' || evt.detail!.length > 140) && (
+                      (isCmd ||
+                        isFileChange ||
+                        evt.kind === 'error' ||
+                        evt.kind === 'raw' ||
+                        (evt.kind === 'reasoning' && evt.detail!.length > 280)) && (
                         <div className="crd-detail-block">
                           <div className="crd-detail-bar">
                             <button
@@ -248,29 +305,38 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         </div>
       )}
 
+      {/* Dragon Final Reply Block */}
       {turn.finalReply && (
-        <div className="crd-reply">
-          <div className="crd-reply-head">
-            <span className="crd-reply-label">
-              <DragonIcon className="crd-icon-xs" />
-              <span>Dragon → {replyTarget}</span>
-            </span>
+        <div className="crd-msg crd-msg-reply">
+          <div className="crd-msg-head">
+            <div className="crd-msg-author">
+              <span className="crd-avatar dragon">
+                <DragonIcon className="crd-icon-xs" />
+              </span>
+              <span className="crd-author-name">Dragon</span>
+              <span className="crd-author-role">Codex reply</span>
+            </div>
             <button
               type="button"
               className="crd-copy-mini"
-              title="Copy reply"
+              title="Copy Dragon reply"
               onClick={() => onCopyText(turn.finalReply!, 'Dragon reply')}
             >
               <CopyIcon />
+              <span>Copy</span>
             </button>
           </div>
-          <div className="crd-reply-body">
-            <MarkdownText text={turn.finalReply} />
+          <div className="crd-msg-body">
+            <MarkdownText
+              text={turn.finalReply}
+              onOpenLink={onOpenLink}
+              onCopyCode={(code) => onCopyText(code, 'code block')}
+            />
           </div>
         </div>
       )}
 
-      {turn.errorMessage && <div className="crd-error-banner">Error: {turn.errorMessage}</div>}
+      {turn.errorMessage && <div className="crd-error-banner">{turn.errorMessage}</div>}
 
       {turn.filesTouched.length > 0 && (
         <div className="crd-files-strip">

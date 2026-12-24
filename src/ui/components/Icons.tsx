@@ -122,3 +122,54 @@ export const CopyIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => 
     />
   </svg>
 );
+
+export const BranchIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="5" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="5" cy="12.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="11.5" cy="6.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5 5.1V10.9M5 9.5C5 7.8 6.5 6.5 9.9 6.5" stroke="currentColor" strokeWidth="1.3" />
+  </svg>
+);
+
+export const SearchIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M10.6 10.6L13.5 13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+);
+
+export const PlusIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+
+export const CommentIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M3 3.5H13V10.5H7.2L4.2 13V10.5H3V3.5Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const CloseIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+
+export const OpenFileIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M9 3H13V7M13 3L7.5 8.5M12 9.5V12.5H3.5V4H6.5"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
