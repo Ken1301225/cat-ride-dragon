@@ -128,7 +128,6 @@ describe('MarkdownText GFM rendering', () => {
           seenByCat: true,
         },
         isLatest: true,
-        showTraces: true,
         nowMs: Date.now(),
         onOpenFile: () => {},
         onOpenLink: () => {},
@@ -139,5 +138,67 @@ describe('MarkdownText GFM rendering', () => {
     expect(html).toContain('is-clamped');
     expect(html).toContain('Unfold full message (16 lines)');
     expect(html).toContain('▾ Fold');
+  });
+
+  it('folds thinking (reasoning + commentary) and execution by default while preserving the final answer', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(TurnCard, {
+        turn: {
+          id: 'turn-2',
+          index: 2,
+          sender: 'cat',
+          prompt: 'Check proxy config',
+          status: 'running',
+          createdAt: '2026-12-23T00:00:00.000Z',
+          finalReply: 'Final answer: WSL2 routes via port 7897.',
+          filesTouched: [],
+          events: [
+            {
+              seq: 1,
+              turnId: 'turn-2',
+              ts: '2026-12-23T00:00:01.000Z',
+              kind: 'reasoning',
+              summary: 'Inspecting zshrc proxy variables',
+              detail: 'SECRET_REASONING_BODY',
+            },
+            {
+              seq: 2,
+              turnId: 'turn-2',
+              ts: '2026-12-23T00:00:02.000Z',
+              kind: 'agent_message',
+              summary: 'Checking proxy settings now…',
+              detail: 'INTERMEDIATE_COMMENTARY_BODY',
+            },
+            {
+              seq: 3,
+              turnId: 'turn-2',
+              ts: '2026-12-23T00:00:03.000Z',
+              kind: 'command',
+              command: 'env | grep -i proxy',
+              summary: 'env | grep -i proxy (exit 0)',
+              exitCode: 0,
+              status: 'completed',
+              detail: 'HTTP_PROXY=http://127.0.0.1:7897',
+            },
+          ],
+          seenByCat: true,
+        },
+        isLatest: true,
+        nowMs: Date.now(),
+        onOpenFile: () => {},
+        onOpenLink: () => {},
+        onCopyText: () => {},
+      }),
+    );
+
+    // Final answer is preserved visibly
+    expect(html).toContain('Final answer: WSL2 routes via port 7897.');
+    // Thinking & Execution drawers exist as folded toggles
+    expect(html).toContain('Thinking');
+    expect(html).toContain('Execution');
+    // Neither thinking content nor execution command body is expanded by default
+    expect(html).not.toContain('SECRET_REASONING_BODY');
+    expect(html).not.toContain('INTERMEDIATE_COMMENTARY_BODY');
+    expect(html).not.toContain('env | grep -i proxy');
   });
 });

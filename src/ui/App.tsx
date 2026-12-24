@@ -29,7 +29,11 @@ import {
 } from './components/Icons.js';
 import { JumpPalette } from './components/JumpPalette.js';
 import { NewPodModal } from './components/NewPodModal.js';
-import { type BulkFoldSignal, TurnCard } from './components/TurnCard.js';
+import {
+  type BulkFoldSignal,
+  type DrawerToggleSignal,
+  TurnCard,
+} from './components/TurnCard.js';
 
 type WorkspaceTab = 'dialogue' | 'activity' | 'review';
 
@@ -93,7 +97,10 @@ export const App: React.FC = () => {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [activeRun, setActiveRun] = useState<Run | null>(null);
   const [tab, setTab] = useState<WorkspaceTab>('dialogue');
-  const [showTraces, setShowTraces] = useState(true);
+  const [expandThinking, setExpandThinking] = useState(false);
+  const [expandExec, setExpandExec] = useState(false);
+  const [thinkingSignal, setThinkingSignal] = useState<DrawerToggleSignal | null>(null);
+  const [execSignal, setExecSignal] = useState<DrawerToggleSignal | null>(null);
   const [bulkFold, setBulkFold] = useState<BulkFoldSignal | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newPodOpen, setNewPodOpen] = useState(false);
@@ -661,6 +668,36 @@ export const App: React.FC = () => {
                   <>
                     <button
                       type="button"
+                      className={`crd-toggle-pill ${expandThinking ? 'on' : ''}`}
+                      onClick={() => {
+                        const next = !expandThinking;
+                        setExpandThinking(next);
+                        setThinkingSignal((prev) => ({
+                          expanded: next,
+                          version: (prev?.version ?? 0) + 1,
+                        }));
+                      }}
+                      title="Unfold or fold thinking & intermediate updates (folded by default to preserve the final answer)"
+                    >
+                      Thinking
+                    </button>
+                    <button
+                      type="button"
+                      className={`crd-toggle-pill ${expandExec ? 'on' : ''}`}
+                      onClick={() => {
+                        const next = !expandExec;
+                        setExpandExec(next);
+                        setExecSignal((prev) => ({
+                          expanded: next,
+                          version: (prev?.version ?? 0) + 1,
+                        }));
+                      }}
+                      title="Unfold or fold command & file execution traces (folded by default)"
+                    >
+                      Exec
+                    </button>
+                    <button
+                      type="button"
                       className="crd-toggle-pill"
                       onClick={() =>
                         setBulkFold((prev) => ({
@@ -668,17 +705,9 @@ export const App: React.FC = () => {
                           version: (prev?.version ?? 0) + 1,
                         }))
                       }
-                      title="Fold or unfold all messages in this pod"
+                      title="Fold or unfold all prompts and replies"
                     >
-                      {bulkFold?.mode === 'folded' ? 'Unfold all' : 'Fold all'}
-                    </button>
-                    <button
-                      type="button"
-                      className={`crd-toggle-pill ${showTraces ? 'on' : ''}`}
-                      onClick={() => setShowTraces((v) => !v)}
-                      title="Toggle inline execution traces inside dialogue"
-                    >
-                      {showTraces ? 'Traces on' : 'Chat only'}
+                      {bulkFold?.mode === 'folded' ? 'Unfold' : 'Fold'}
                     </button>
                   </>
                 )}
@@ -760,7 +789,10 @@ export const App: React.FC = () => {
                 key={turn.id}
                 turn={turn}
                 isLatest={idx === activeRun.turns.length - 1}
-                showTraces={showTraces}
+                defaultExpandThinking={expandThinking}
+                defaultExpandExec={expandExec}
+                thinkingSignal={thinkingSignal}
+                execSignal={execSignal}
                 bulkFold={bulkFold}
                 nowMs={nowMs}
                 onOpenFile={(file) => void handleOpenFile(file)}

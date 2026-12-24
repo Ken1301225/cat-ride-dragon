@@ -470,8 +470,9 @@ body,
 }
 
 .crd-toggle-pill.on {
-  color: var(--crd-text-muted);
-  background: var(--crd-bg-subtle);
+  color: var(--crd-info);
+  border-color: var(--crd-info);
+  background: var(--crd-info-bg);
 }
 
 .crd-stop-btn {
@@ -1151,6 +1152,50 @@ body,
   overflow-x: auto;
   white-space: pre;
   color: var(--crd-text);
+}
+
+/* Collapsible Thinking Drawer */
+.crd-thinking-wrap {
+  background: var(--crd-bg-elev);
+}
+
+.crd-think-icon {
+  color: var(--crd-ext);
+}
+
+.crd-exec-icon {
+  color: var(--crd-info);
+}
+
+.crd-thinking-list {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crd-thinking-item {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--crd-bg);
+  border: 1px solid var(--crd-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crd-thinking-label {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--crd-text-faint);
 }
 
 /* Execution Trace Drawer */

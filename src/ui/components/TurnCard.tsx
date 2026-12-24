@@ -19,10 +19,18 @@ export interface BulkFoldSignal {
   version: number;
 }
 
+export interface DrawerToggleSignal {
+  expanded: boolean;
+  version: number;
+}
+
 interface TurnCardProps {
   turn: Turn;
   isLatest: boolean;
-  showTraces: boolean;
+  defaultExpandThinking?: boolean;
+  defaultExpandExec?: boolean;
+  thinkingSignal?: DrawerToggleSignal | null;
+  execSignal?: DrawerToggleSignal | null;
   bulkFold?: BulkFoldSignal | null;
   nowMs: number;
   onOpenFile: (file: FileTouch) => void;
@@ -46,54 +54,73 @@ export function isLongMessage(text: string): boolean {
 }
 
 function previewLine(text: string, maxLen = 110): string {
-  const first = text
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find((l) => l.length > 0) ?? '';
+  const first =
+    text
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? '';
   const cleaned = first.replace(/^[#>*\-\s]+/, '');
   if (cleaned.length <= maxLen) return cleaned;
   return `${cleaned.slice(0, maxLen - 1)}…`;
 }
 
 function splitTurnEvents(turn: Turn): {
-  traceItems: TraceEvent[];
-  commentary: TraceEvent[];
+  thinkingItems: TraceEvent[];
+  execItems: TraceEvent[];
 } {
-  const traceItems: TraceEvent[] = [];
-  const commentary: TraceEvent[] = [];
-  const byItemId = new Map<string, number>();
+  const thinkingItems: TraceEvent[] = [];
+  const execItems: TraceEvent[] = [];
+  const execByItemId = new Map<string, number>();
+  const thinkByItemId = new Map<string, number>();
+  const finalBody = (turn.finalReply ?? '').trim();
 
   for (const evt of turn.events) {
     if (evt.kind === 'agent_message') {
       const body = (evt.detail ?? evt.summary ?? '').trim();
-      const finalBody = (turn.finalReply ?? '').trim();
+      // Keep only intermediate progress commentary in Thinking; finalReply renders as Final Answer
       if (body && body !== finalBody) {
-        if (!commentary.some((c) => (c.detail ?? c.summary).trim() === body)) {
-          commentary.push(evt);
+        if (!thinkingItems.some((c) => c.kind === 'agent_message' && (c.detail ?? c.summary).trim() === body)) {
+          thinkingItems.push(evt);
         }
       }
       continue;
     }
 
+    if (evt.kind === 'reasoning') {
+      if (evt.itemId) {
+        const existing = thinkByItemId.get(evt.itemId);
+        if (existing !== undefined) {
+          thinkingItems[existing] = evt;
+          continue;
+        }
+        thinkByItemId.set(evt.itemId, thinkingItems.length);
+      }
+      thinkingItems.push(evt);
+      continue;
+    }
+
     if (evt.itemId) {
-      const existingIdx = byItemId.get(evt.itemId);
+      const existingIdx = execByItemId.get(evt.itemId);
       if (existingIdx !== undefined) {
-        traceItems[existingIdx] = evt;
+        execItems[existingIdx] = evt;
         continue;
       }
-      byItemId.set(evt.itemId, traceItems.length);
+      execByItemId.set(evt.itemId, execItems.length);
     }
-    traceItems.push(evt);
+    execItems.push(evt);
   }
 
-  return { traceItems, commentary };
+  return { thinkingItems, execItems };
 }
 
 export const TurnCard: React.FC<TurnCardProps> = ({
   turn,
   isLatest,
-  showTraces,
+  defaultExpandThinking = false,
+  defaultExpandExec = false,
+  thinkingSignal,
+  execSignal,
   bulkFold,
   nowMs,
   onOpenFile,
@@ -106,44 +133,64 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const [replyMode, setReplyMode] = useState<MessageFoldMode>(() =>
     !isLatest && turn.finalReply && isLongMessage(turn.finalReply) ? 'clamped' : 'expanded',
   );
-  const [foldedCommentary, setFoldedCommentary] = useState<Record<number, boolean>>({});
-  const [manualFold, setManualFold] = useState<boolean | null>(null);
+  // Thinking and Execution both default to folded so the final answer stays clean and prominent.
+  const [thinkingExpanded, setThinkingExpanded] = useState<boolean>(defaultExpandThinking);
+  const [execExpanded, setExecExpanded] = useState<boolean>(defaultExpandExec);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (!thinkingSignal || thinkingSignal.version === 0) return;
+    setThinkingExpanded(thinkingSignal.expanded);
+  }, [thinkingSignal]);
+
+  useEffect(() => {
+    if (!execSignal || execSignal.version === 0) return;
+    setExecExpanded(execSignal.expanded);
+  }, [execSignal]);
 
   useEffect(() => {
     if (!bulkFold || bulkFold.version === 0) return;
     setPromptMode(bulkFold.mode);
     setReplyMode(bulkFold.mode);
-    setManualFold(bulkFold.mode === 'folded');
   }, [bulkFold]);
 
-  const { traceItems, commentary } = useMemo(() => splitTurnEvents(turn), [turn]);
+  const { thinkingItems, execItems } = useMemo(() => splitTurnEvents(turn), [turn]);
 
   const isRunning = turn.status === 'running';
-  const traceExpanded = manualFold !== null ? !manualFold : isRunning;
 
-  const stats = useMemo(() => {
+  const thinkStats = useMemo(() => {
     let thoughts = 0;
+    let updates = 0;
+    for (const item of thinkingItems) {
+      if (item.kind === 'reasoning') thoughts += 1;
+      else updates += 1;
+    }
+    const parts: string[] = [];
+    if (thoughts > 0) parts.push(`${thoughts} thought${thoughts === 1 ? '' : 's'}`);
+    if (updates > 0) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
+    return parts.join(' · ');
+  }, [thinkingItems]);
+
+  const execSummary = useMemo(() => {
     let commands = 0;
     let errors = 0;
-    for (const item of traceItems) {
-      if (item.kind === 'reasoning') thoughts += 1;
-      else if (item.kind === 'command') commands += 1;
+    for (const item of execItems) {
+      if (item.kind === 'command') commands += 1;
       else if (item.kind === 'error') errors += 1;
     }
-    return { thoughts, commands, errors, files: turn.filesTouched.length };
-  }, [traceItems, turn.filesTouched.length]);
+    const parts: string[] = [];
+    if (commands > 0) parts.push(`${commands} cmd${commands === 1 ? '' : 's'}`);
+    if (turn.filesTouched.length > 0) {
+      parts.push(`${turn.filesTouched.length} file${turn.filesTouched.length === 1 ? '' : 's'}`);
+    }
+    if (errors > 0) parts.push(`${errors} alert${errors === 1 ? '' : 's'}`);
+    if (parts.length === 0) parts.push(`${execItems.length} step${execItems.length === 1 ? '' : 's'}`);
+    return parts.join(' · ');
+  }, [execItems, turn.filesTouched.length]);
 
   const durationMs = turn.startedAt
     ? (turn.endedAt ? Date.parse(turn.endedAt) : nowMs) - Date.parse(turn.startedAt)
     : 0;
-
-  const summaryParts: string[] = [];
-  if (stats.thoughts > 0) summaryParts.push(`${stats.thoughts} thought${stats.thoughts === 1 ? '' : 's'}`);
-  if (stats.commands > 0) summaryParts.push(`${stats.commands} cmd${stats.commands === 1 ? '' : 's'}`);
-  if (stats.files > 0) summaryParts.push(`${stats.files} file${stats.files === 1 ? '' : 's'}`);
-  if (stats.errors > 0) summaryParts.push(`${stats.errors} alert${stats.errors === 1 ? '' : 's'}`);
-  if (summaryParts.length === 0) summaryParts.push(`${traceItems.length} step${traceItems.length === 1 ? '' : 's'}`);
 
   const toggleOutput = (seq: number) => {
     setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
@@ -249,70 +296,66 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         )}
       </div>
 
-      {/* Intermediate Dragon Commentary */}
-      {commentary.length > 0 && (
-        <div className="crd-commentary-list">
-          {commentary.map((evt) => {
-            const text = evt.detail ?? evt.summary;
-            const isFolded = foldedCommentary[evt.seq] ?? isLongMessage(text);
-            return (
-              <div key={evt.seq} className="crd-commentary-item">
-                <span className="crd-commentary-dot" aria-hidden="true" />
-                <div className="crd-commentary-body">
-                  {isFolded ? (
-                    <button
-                      type="button"
-                      className="crd-folded-preview crd-folded-inline"
-                      onClick={() => setFoldedCommentary((p) => ({ ...p, [evt.seq]: false }))}
-                    >
-                      <span className="crd-folded-text">{previewLine(text)}</span>
-                      <span className="crd-folded-meta">Unfold</span>
-                    </button>
-                  ) : (
-                    <>
-                      <MarkdownText
-                        text={text}
-                        className="crd-md-subtle"
-                        onOpenLink={onOpenLink}
-                        onCopyCode={(code) => onCopyText(code, 'code block')}
-                      />
-                      {isLongMessage(text) && (
-                        <button
-                          type="button"
-                          className="crd-output-btn"
-                          onClick={() => setFoldedCommentary((p) => ({ ...p, [evt.seq]: true }))}
-                        >
-                          ▴ Fold update
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+      {/* Collapsible Thinking Drawer (Reasoning + Intermediate Dragon Updates) — Folded by Default */}
+      {thinkingItems.length > 0 && (
+        <div className="crd-trace-wrap crd-thinking-wrap">
+          <button
+            type="button"
+            className="crd-trace-toggle"
+            onClick={() => setThinkingExpanded((v) => !v)}
+          >
+            <span className="crd-trace-toggle-left">
+              <span className="crd-caret">{thinkingExpanded ? '▾' : '▸'}</span>
+              <SparkleIcon className="crd-icon-xs crd-think-icon" />
+              <span className="crd-trace-title">Thinking</span>
+              <span className="crd-trace-summary-pills">{thinkStats}</span>
+            </span>
+            <span className="crd-trace-action">{thinkingExpanded ? 'Fold' : 'Unfold'}</span>
+          </button>
+
+          {thinkingExpanded && (
+            <div className="crd-thinking-list">
+              {thinkingItems.map((evt) => {
+                const body = evt.detail ?? evt.summary;
+                return (
+                  <div key={evt.seq} className={`crd-thinking-item kind-${evt.kind}`}>
+                    <div className="crd-thinking-label">
+                      {evt.kind === 'reasoning' ? 'Thought' : 'Progress update'}
+                    </div>
+                    <MarkdownText
+                      text={body}
+                      className="crd-md-subtle"
+                      onOpenLink={onOpenLink}
+                      onCopyCode={(code) => onCopyText(code, 'code block')}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Quiet Collapsible Activity Drawer */}
-      {showTraces && traceItems.length > 0 && (
+      {/* Collapsible Execution Drawer (Commands, File Edits, Alerts) — Folded by Default */}
+      {execItems.length > 0 && (
         <div className="crd-trace-wrap">
           <button
             type="button"
             className="crd-trace-toggle"
-            onClick={() => setManualFold(traceExpanded)}
+            onClick={() => setExecExpanded((v) => !v)}
           >
             <span className="crd-trace-toggle-left">
-              <span className="crd-caret">{traceExpanded ? '▾' : '▸'}</span>
-              <span className="crd-trace-title">{isRunning ? 'Live Activity' : 'Activity'}</span>
-              <span className="crd-trace-summary-pills">{summaryParts.join(' · ')}</span>
+              <span className="crd-caret">{execExpanded ? '▾' : '▸'}</span>
+              <TerminalIcon className="crd-icon-xs crd-exec-icon" />
+              <span className="crd-trace-title">Execution</span>
+              <span className="crd-trace-summary-pills">{execSummary}</span>
             </span>
-            <span className="crd-trace-action">{traceExpanded ? 'Hide' : 'Inspect'}</span>
+            <span className="crd-trace-action">{execExpanded ? 'Fold' : 'Inspect'}</span>
           </button>
 
-          {traceExpanded && (
+          {execExpanded && (
             <div className="crd-trace-list">
-              {traceItems.map((evt) => {
+              {execItems.map((evt) => {
                 const isCmd = evt.kind === 'command';
                 const isFileChange = evt.kind === 'file_change';
                 const hasDetail = Boolean(evt.detail && evt.detail.trim().length > 0);
@@ -323,11 +366,9 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   <div key={evt.seq} className={`crd-trace-item kind-${evt.kind}`}>
                     <div className="crd-trace-row">
                       <span className={`crd-trace-icon kind-${evt.kind}`}>
-                        {evt.kind === 'command' ? (
+                        {isCmd ? (
                           <TerminalIcon />
-                        ) : evt.kind === 'reasoning' ? (
-                          <SparkleIcon />
-                        ) : evt.kind === 'file_change' ? (
+                        ) : isFileChange ? (
                           <FileIcon />
                         ) : evt.kind === 'error' ? (
                           <AlertIcon />
@@ -336,17 +377,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                         )}
                       </span>
                       <div className={`crd-trace-summary ${isCmd ? 'crd-trace-cmd' : ''}`}>
-                        {isCmd ? (
-                          evt.command || evt.summary
-                        ) : evt.kind === 'reasoning' ? (
-                          <MarkdownText
-                            text={evt.detail && evt.detail.length <= 280 ? evt.detail : evt.summary}
-                            className="crd-md-compact"
-                            onOpenLink={onOpenLink}
-                          />
-                        ) : (
-                          evt.summary
-                        )}
+                        {isCmd ? evt.command || evt.summary : evt.summary}
                       </div>
                       {isCmd && (
                         <span
@@ -369,43 +400,38 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                       )}
                     </div>
 
-                    {hasDetail &&
-                      (isCmd ||
-                        isFileChange ||
-                        evt.kind === 'error' ||
-                        evt.kind === 'raw' ||
-                        (evt.kind === 'reasoning' && evt.detail!.length > 280)) && (
-                        <div className="crd-detail-block">
-                          <div className="crd-detail-bar">
+                    {hasDetail && (isCmd || isFileChange || evt.kind === 'error' || evt.kind === 'raw') && (
+                      <div className="crd-detail-block">
+                        <div className="crd-detail-bar">
+                          <button
+                            type="button"
+                            className="crd-output-btn"
+                            onClick={() => toggleOutput(evt.seq)}
+                          >
+                            {detailOpen
+                              ? `▾ Hide ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'}`
+                              : `▸ View ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'} (${lineCount} lines)`}
+                          </button>
+                          {detailOpen && (
                             <button
                               type="button"
-                              className="crd-output-btn"
-                              onClick={() => toggleOutput(evt.seq)}
+                              className="crd-copy-mini"
+                              title="Copy to clipboard"
+                              onClick={() => onCopyText(evt.detail!, isFileChange ? 'Diff' : 'Output')}
                             >
-                              {detailOpen
-                                ? `▾ Hide ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'}`
-                                : `▸ View ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'} (${lineCount} lines)`}
+                              <CopyIcon />
+                              <span>Copy</span>
                             </button>
-                            {detailOpen && (
-                              <button
-                                type="button"
-                                className="crd-copy-mini"
-                                title="Copy to clipboard"
-                                onClick={() => onCopyText(evt.detail!, isFileChange ? 'Diff' : 'Output')}
-                              >
-                                <CopyIcon />
-                                <span>Copy</span>
-                              </button>
-                            )}
-                          </div>
-                          {detailOpen &&
-                            (isFileChange ? (
-                              <DiffView diff={evt.detail!} />
-                            ) : (
-                              <pre className="crd-pre">{evt.detail}</pre>
-                            ))}
+                          )}
                         </div>
-                      )}
+                        {detailOpen &&
+                          (isFileChange ? (
+                            <DiffView diff={evt.detail!} />
+                          ) : (
+                            <pre className="crd-pre">{evt.detail}</pre>
+                          ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -414,7 +440,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         </div>
       )}
 
-      {/* Dragon Final Reply Block */}
+      {/* Dragon Final Answer — Always Preserved */}
       {turn.finalReply && (
         <div className="crd-msg crd-msg-reply">
           <div className="crd-msg-head">
@@ -423,7 +449,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                 <DragonIcon className="crd-icon-xs" />
               </span>
               <span className="crd-author-name">Dragon</span>
-              <span className="crd-author-role">Codex reply</span>
+              <span className="crd-author-role">Final answer</span>
             </div>
             <div className="crd-turn-meta">
               <button
@@ -469,7 +495,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                     className="crd-clamp-btn"
                     onClick={() => setReplyMode('expanded')}
                   >
-                    Unfold full reply ({replyLineCount} lines) ▾
+                    Unfold full answer ({replyLineCount} lines) ▾
                   </button>
                 </div>
               )}
