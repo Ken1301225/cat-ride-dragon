@@ -140,6 +140,9 @@ function mergeFiles(target: FileTouch[], incoming: FileTouch[]): void {
 export class RunManager {
   private readonly activeSlots = new Map<string, ActiveSlot>();
   private readonly idleWaiters = new Map<string, Set<() => void>>();
+  private cachedExternalSummaries: RunSummary[] = [];
+  private lastSummaryScanMs = 0;
+  private readonly summaryCacheTtlMs = 3000;
 
   constructor(
     private readonly store: RunStore,
@@ -337,16 +340,23 @@ export class RunManager {
     return this.buildWaitDigest(fresh, timedOut);
   }
 
-  getState(conversationId?: string, activeRunId?: string): AppStateSnapshot {
-    const ordered = this.collectAllRuns(conversationId);
-    const summaries = ordered.map(toRunSummary);
+  getState(
+    conversationId?: string,
+    activeRunId?: string,
+    options?: { forceScan?: boolean; compactForToolResult?: boolean },
+  ): AppStateSnapshot {
+    const summaries = this.collectAllSummaries(conversationId, options?.forceScan ?? false);
 
     let activeRun: Run | null = null;
     if (activeRunId) {
       activeRun = this.findRunAnywhere(activeRunId) ?? null;
     }
-    if (!activeRun && ordered.length > 0) {
-      activeRun = ordered[0] ?? null;
+    if (!activeRun && summaries.length > 0) {
+      activeRun = this.findRunAnywhere(summaries[0]!.id) ?? null;
+    }
+
+    if (activeRun && options?.compactForToolResult) {
+      activeRun = this.compactRunForToolResult(activeRun);
     }
 
     return {
@@ -376,12 +386,12 @@ export class RunManager {
       },
       newEvents,
       lastSeq: run.lastSeq,
-      runs: this.collectAllRuns(run.conversationId).map(toRunSummary),
+      runs: this.collectAllSummaries(run.conversationId, false),
     };
   }
 
   listRuns(conversationId?: string, limit?: number): RunSummary[] {
-    const all = this.collectAllRuns(conversationId).map(toRunSummary);
+    const all = this.collectAllSummaries(conversationId, true);
     if (typeof limit === 'number' && limit > 0) {
       return all.slice(0, limit);
     }
@@ -408,22 +418,54 @@ export class RunManager {
     };
   }
 
-  private collectAllRuns(conversationId?: string): Run[] {
+  private compactRunForToolResult(run: Run): Run {
+    // Keep MCP CallToolResult well below Antigravity's 1 MiB trajectory cap by sending the
+    // newest turns and capping huge command/raw stdout blobs (app_get_state loads full history).
+    const maxTurns = 16;
+    const recentTurns = run.turns.slice(-maxTurns).map((turn) => ({
+      ...turn,
+      events: turn.events.map((evt) => {
+        if ((evt.kind === 'command' || evt.kind === 'raw') && evt.detail && evt.detail.length > 2048) {
+          return {
+            ...evt,
+            detail: `${evt.detail.slice(-2048)}\n[trimmed for quick open — click Refresh or expand in Activity]`,
+          };
+        }
+        return evt;
+      }),
+    }));
+    return {
+      ...run,
+      turns: recentTurns,
+    };
+  }
+
+  private collectAllSummaries(conversationId?: string, forceScan = false): RunSummary[] {
     const managed = this.store.listRuns();
     const managedSessionIds = new Set<string>();
     for (const r of managed) {
       if (r.sessionId) managedSessionIds.add(r.sessionId);
     }
-    const external = this.scanner ? this.scanner.scan(managedSessionIds) : [];
-    const combined = [...managed, ...external];
+
+    let external: RunSummary[] = [];
+    if (this.scanner) {
+      const now = Date.now();
+      if (forceScan || now - this.lastSummaryScanMs >= this.summaryCacheTtlMs) {
+        this.cachedExternalSummaries = this.scanner.scanSummaries(managedSessionIds);
+        this.lastSummaryScanMs = now;
+      }
+      external = this.cachedExternalSummaries.filter(
+        (s) => !s.sessionId || !managedSessionIds.has(s.sessionId),
+      );
+    }
+
+    const combined = [...managed.map(toRunSummary), ...external];
 
     combined.sort((a, b) => {
-      // Prioritize actively running runs at the very top
       const aRunning = a.status === 'running' ? 1 : 0;
       const bRunning = b.status === 'running' ? 1 : 0;
       if (aRunning !== bRunning) return bRunning - aRunning;
 
-      // Next prioritize runs belonging to the active conversation
       if (conversationId) {
         const aMatch = a.conversationId === conversationId ? 1 : 0;
         const bMatch = b.conversationId === conversationId ? 1 : 0;

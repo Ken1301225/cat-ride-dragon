@@ -592,6 +592,25 @@ body,
   gap: 14px;
 }
 
+.crd-load-more-btn {
+  align-self: center;
+  border: 1px solid var(--crd-border);
+  background: var(--crd-bg-elev);
+  color: var(--crd-info);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: var(--crd-font);
+  transition: border-color 140ms var(--crd-ease), background 140ms var(--crd-ease);
+}
+
+.crd-load-more-btn:hover {
+  border-color: var(--crd-info);
+  background: var(--crd-bg-subtle);
+}
+
 .crd-empty {
   margin: auto;
   max-width: 310px;

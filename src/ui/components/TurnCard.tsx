@@ -114,7 +114,7 @@ function splitTurnEvents(turn: Turn): {
   return { thinkingItems, execItems };
 }
 
-export const TurnCard: React.FC<TurnCardProps> = ({
+export const TurnCard: React.FC<TurnCardProps> = React.memo(({
   turn,
   isLatest,
   defaultExpandThinking = false,
@@ -532,4 +532,4 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       )}
     </article>
   );
-};
+});

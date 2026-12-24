@@ -124,15 +124,27 @@ const mdParser = new Marked({
   extensions: [mathBlockExtension, mathInlineExtension],
 });
 
+const katexCache = new Map<string, string>();
+const KATEX_CACHE_MAX = 400;
+
 function renderKatexHtml(expr: string, displayMode: boolean): string {
+  const key = `${displayMode ? 'D' : 'I'}:${expr}`;
+  const cached = katexCache.get(key);
+  if (cached !== undefined) return cached;
   try {
-    return katex.renderToString(expr, {
+    const rendered = katex.renderToString(expr, {
       displayMode,
       throwOnError: false,
       strict: 'ignore',
       trust: false,
       output: 'html',
     });
+    if (katexCache.size >= KATEX_CACHE_MAX) {
+      const oldest = katexCache.keys().next().value;
+      if (oldest !== undefined) katexCache.delete(oldest);
+    }
+    katexCache.set(key, rendered);
+    return rendered;
   } catch {
     return '';
   }
@@ -448,23 +460,21 @@ function renderBlockTokens(
   return out;
 }
 
-export const MarkdownText: React.FC<MarkdownTextProps> = ({
-  text,
-  className,
-  onOpenLink,
-  onCopyCode,
-}) => {
-  const tokens = useMemo(() => {
-    const normalized = text.replace(/\r\n/g, '\n');
-    return mdParser.lexer(normalized);
-  }, [text]);
+export const MarkdownText: React.FC<MarkdownTextProps> = React.memo(
+  ({ text, className, onOpenLink, onCopyCode }) => {
+    const tokens = useMemo(() => {
+      const normalized = text.replace(/\r\n/g, '\n');
+      return mdParser.lexer(normalized);
+    }, [text]);
 
-  return (
-    <div className={`crd-md ${className ?? ''}`}>
-      {renderBlockTokens(tokens, 'md', onOpenLink, onCopyCode)}
-    </div>
-  );
-};
+    return (
+      <div className={`crd-md ${className ?? ''}`}>
+        {renderBlockTokens(tokens, 'md', onOpenLink, onCopyCode)}
+      </div>
+    );
+  },
+  (prev, next) => prev.text === next.text && prev.className === next.className,
+);
 
 export interface ParsedDiffLine {
   index: number;

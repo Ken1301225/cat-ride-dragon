@@ -20,11 +20,46 @@ function runGit(cwd: string, args: string[]): string | null {
 }
 
 export function detectGitBranch(cwd: string): string | undefined {
-  if (!cwd || !fs.existsSync(cwd)) return undefined;
-  const out = runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (!out) return undefined;
-  const branch = out.trim();
-  return branch || undefined;
+  if (!cwd) return undefined;
+  let current: string;
+  try {
+    current = path.resolve(cwd);
+  } catch {
+    return undefined;
+  }
+
+  // Pure filesystem lookup (zero git subprocess spawn) supporting standard repos and git worktrees.
+  for (let depth = 0; depth < 32; depth++) {
+    const dotGit = path.join(current, '.git');
+    try {
+      const stat = fs.statSync(dotGit);
+      let headPath: string | null = null;
+      if (stat.isDirectory()) {
+        headPath = path.join(dotGit, 'HEAD');
+      } else if (stat.isFile()) {
+        const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+        const m = ptr.match(/^gitdir:\s*(.+)$/i);
+        if (m?.[1]) {
+          const gitDir = path.isAbsolute(m[1]) ? m[1] : path.resolve(current, m[1]);
+          headPath = path.join(gitDir, 'HEAD');
+        }
+      }
+      if (headPath && fs.existsSync(headPath)) {
+        const head = fs.readFileSync(headPath, 'utf8').trim();
+        if (head.startsWith('ref:')) {
+          const ref = head.slice(4).trim();
+          return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+        }
+        return head ? head.slice(0, 8) : undefined;
+      }
+      return undefined;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return undefined;
+      current = parent;
+    }
+  }
+  return undefined;
 }
 
 function clampDiff(text: string): string {

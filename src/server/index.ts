@@ -30,14 +30,22 @@ const dataDir =
   path.join(os.homedir(), '.gemini', 'config', 'plugins', 'cat-ride-dragon', 'data');
 
 const defaultAppHtmlPath = path.join(currentDir, 'app.html');
+let cachedHtml: { path: string; mtimeMs: number; content: string } | null = null;
 
 function loadAppHtml(): string {
   const htmlPath =
     process.env.CAT_RIDE_DRAGON_APP_HTML ?? parseArg('--app-html') ?? defaultAppHtmlPath;
-  if (!fs.existsSync(htmlPath)) {
+  try {
+    const stat = fs.statSync(htmlPath);
+    if (cachedHtml && cachedHtml.path === htmlPath && cachedHtml.mtimeMs === stat.mtimeMs) {
+      return cachedHtml.content;
+    }
+    const content = fs.readFileSync(htmlPath, 'utf8');
+    cachedHtml = { path: htmlPath, mtimeMs: stat.mtimeMs, content };
+    return content;
+  } catch {
     return `<!doctype html><html><body style="font-family:system-ui;padding:16px"><h3>Cat Ride Dragon UI not built</h3><p>Missing ${htmlPath}</p></body></html>`;
   }
-  return fs.readFileSync(htmlPath, 'utf8');
 }
 
 const store = new RunStore(dataDir);

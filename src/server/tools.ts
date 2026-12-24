@@ -132,7 +132,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
             model: args.model,
             worktree: args.worktree,
           });
-          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id);
+          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id, {
+            compactForToolResult: true,
+          });
           return {
             content: [
               {
@@ -165,7 +167,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
             worktree: args.worktree,
           });
           const first = created[0]!;
-          const state = runManager.getState(args.conversationId ?? first.conversationId, first.id);
+          const state = runManager.getState(args.conversationId ?? first.conversationId, first.id, {
+            compactForToolResult: true,
+          });
           const summaryLines = created.map(
             (r) => `- ${r.id}: "${r.title}" (worktree=${Boolean(r.worktree)}, group=${r.podGroup})`,
           );
@@ -189,7 +193,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
             prompt: args.prompt.trim(),
             mode: (args.mode ?? 'queue') as QueueMode,
           });
-          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id);
+          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id, {
+            compactForToolResult: true,
+          });
           return {
             content: [
               {
@@ -204,7 +210,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
         if (action === 'stop') {
           if (!args.runId) return errorResult('stop requires runId.');
           const run = runManager.stop(args.runId, args.clearQueue ?? true);
-          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id);
+          const state = runManager.getState(args.conversationId ?? run.conversationId, run.id, {
+            compactForToolResult: true,
+          });
           return {
             content: [
               {
@@ -216,7 +224,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
           };
         }
 
-        const state = runManager.getState(args.conversationId, args.runId);
+        const state = runManager.getState(args.conversationId, args.runId, {
+          forceScan: true,
+          compactForToolResult: true,
+        });
         const text = state.activeRun
           ? `Cat Ride Dragon opened (${state.runs.length} runs; active: "${state.activeRun.title}" [${state.activeRun.status}]).`
           : 'Cat Ride Dragon opened (no runs yet).';
@@ -377,6 +388,7 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
       inputSchema: {
         conversationId: z.string().optional(),
         activeRunId: z.string().optional(),
+        forceScan: z.boolean().optional(),
       },
       _meta: {
         ui: {
@@ -386,7 +398,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
     },
     async (args) => {
       try {
-        const state = runManager.getState(args.conversationId, args.activeRunId);
+        const state = runManager.getState(args.conversationId, args.activeRunId, {
+          forceScan: args.forceScan ?? false,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,

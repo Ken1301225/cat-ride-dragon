@@ -84,6 +84,8 @@ function formatElapsed(startedAt?: string, nowMs?: number): string {
   return `${m}:${s}`;
 }
 
+const VISIBLE_TURNS_STEP = 12;
+
 export const App: React.FC = () => {
   const appRef = useRef<McpApp | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -91,11 +93,14 @@ export const App: React.FC = () => {
   const activeRunIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
   const conversationIdRef = useRef<string | undefined>(undefined);
+  const hydratedRef = useRef(false);
 
   const [connected, setConnected] = useState(false);
   const [canTellCat, setCanTellCat] = useState(false);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [activeRun, setActiveRun] = useState<Run | null>(null);
+  const [visibleTurnCount, setVisibleTurnCount] = useState(VISIBLE_TURNS_STEP);
+  const [fullHistoryLoaded, setFullHistoryLoaded] = useState(false);
   const [tab, setTab] = useState<WorkspaceTab>('dialogue');
   const [expandThinking, setExpandThinking] = useState(false);
   const [expandExec, setExpandExec] = useState(false);
@@ -135,18 +140,28 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const applySnapshot = useCallback((snap: AppStateSnapshot | undefined) => {
+  const applySnapshot = useCallback((snap: AppStateSnapshot | undefined, isFull = false) => {
     if (!snap) return;
+    hydratedRef.current = true;
     if (snap.conversationId) conversationIdRef.current = snap.conversationId;
     if (Array.isArray(snap.runs)) setRuns(snap.runs);
     if (snap.activeRun) {
+      const switched = activeRunIdRef.current !== snap.activeRun.id;
       activeRunIdRef.current = snap.activeRun.id;
       lastSeqRef.current = snap.activeRun.lastSeq;
       setActiveRun(snap.activeRun);
+      if (switched) {
+        setVisibleTurnCount(VISIBLE_TURNS_STEP);
+        setFullHistoryLoaded(isFull);
+      } else if (isFull) {
+        setFullHistoryLoaded(true);
+      }
     } else if (snap.activeRun === null) {
       activeRunIdRef.current = null;
       lastSeqRef.current = 0;
       setActiveRun(null);
+      setVisibleTurnCount(VISIBLE_TURNS_STEP);
+      setFullHistoryLoaded(true);
     }
   }, []);
 
@@ -199,16 +214,19 @@ export const App: React.FC = () => {
         setCanTellCat(Boolean(caps?.message));
         setConnected(true);
 
-        try {
-          const res = await app.callServerTool({
-            name: 'app_get_state',
-            arguments: { conversationId: conversationIdRef.current },
-          });
-          if (!cancelled && res.structuredContent) {
-            applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+        // Skip redundant initial fetch if ontoolresult already delivered state during connect()
+        if (!hydratedRef.current) {
+          try {
+            const res = await app.callServerTool({
+              name: 'app_get_state',
+              arguments: { conversationId: conversationIdRef.current },
+            });
+            if (!cancelled && res.structuredContent) {
+              applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+            }
+          } catch {
+            // Polling will retry.
           }
-        } catch {
-          // Polling will retry.
         }
       })
       .catch(() => {
@@ -324,10 +342,11 @@ export const App: React.FC = () => {
         arguments: {
           conversationId: conversationIdRef.current,
           activeRunId: activeRunIdRef.current ?? undefined,
+          forceScan: true,
         },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
       }
       if (tab === 'review' && activeRunIdRef.current) {
         await loadDiff(activeRunIdRef.current);
@@ -349,13 +368,30 @@ export const App: React.FC = () => {
         arguments: { conversationId: conversationIdRef.current, activeRunId: runId },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
         setDiffData(null);
         pinnedToBottomRef.current = true;
       }
     } catch (err) {
       showToast(`Failed to switch pod: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleLoadEarlierTurns = async () => {
+    if (!fullHistoryLoaded && activeRun?.id && appRef.current) {
+      try {
+        const res = await appRef.current.callServerTool({
+          name: 'app_get_state',
+          arguments: { conversationId: conversationIdRef.current, activeRunId: activeRun.id },
+        });
+        if (res.structuredContent) {
+          applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+        }
+      } catch {
+        // Fall through to reveal already-loaded turns.
+      }
+    }
+    setVisibleTurnCount((c) => c + VISIBLE_TURNS_STEP);
   };
 
   const handleCreatePod = async (params: {
@@ -447,24 +483,27 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleOpenFile = async (file: FileTouch) => {
-    const app = appRef.current;
-    if (!app) return;
-    try {
-      const result = await app.request(
-        {
-          method: 'com.google.antigravity/toggle-aux-pane',
-          params: { tabType: 'fileView', uri: toFileUri(file.path) },
-        } as unknown as Parameters<McpApp['request']>[0],
-        TogglePaneResultSchema,
-      );
-      if (result.isError) {
+  const handleOpenFile = useCallback(
+    async (file: FileTouch) => {
+      const app = appRef.current;
+      if (!app) return;
+      try {
+        const result = await app.request(
+          {
+            method: 'com.google.antigravity/toggle-aux-pane',
+            params: { tabType: 'fileView', uri: toFileUri(file.path) },
+          } as unknown as Parameters<McpApp['request']>[0],
+          TogglePaneResultSchema,
+        );
+        if (result.isError) {
+          showToast(`File: ${file.path}`);
+        }
+      } catch {
         showToast(`File: ${file.path}`);
       }
-    } catch {
-      showToast(`File: ${file.path}`);
-    }
-  };
+    },
+    [showToast],
+  );
 
   const handleOpenLink = useCallback(
     (url: string) => {
@@ -784,22 +823,42 @@ export const App: React.FC = () => {
           />
         ) : (
           <div className="crd-timeline">
-            {activeRun.turns.map((turn, idx) => (
-              <TurnCard
-                key={turn.id}
-                turn={turn}
-                isLatest={idx === activeRun.turns.length - 1}
-                defaultExpandThinking={expandThinking}
-                defaultExpandExec={expandExec}
-                thinkingSignal={thinkingSignal}
-                execSignal={execSignal}
-                bulkFold={bulkFold}
-                nowMs={nowMs}
-                onOpenFile={(file) => void handleOpenFile(file)}
-                onOpenLink={handleOpenLink}
-                onCopyText={handleCopyText}
-              />
-            ))}
+            {(() => {
+              const activeSummary = runs.find((r) => r.id === activeRun.id);
+              const totalKnownTurns = Math.max(activeRun.turns.length, activeSummary?.turnCount ?? 0);
+              const startIdx = Math.max(0, activeRun.turns.length - visibleTurnCount);
+              const visibleTurns = activeRun.turns.slice(startIdx);
+              const hiddenCount = totalKnownTurns - visibleTurns.length;
+              return (
+                <>
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      className="crd-load-more-btn"
+                      onClick={() => void handleLoadEarlierTurns()}
+                    >
+                      Load earlier turns ({hiddenCount} hidden)
+                    </button>
+                  )}
+                  {visibleTurns.map((turn, idx) => (
+                    <TurnCard
+                      key={turn.id}
+                      turn={turn}
+                      isLatest={idx === visibleTurns.length - 1}
+                      defaultExpandThinking={expandThinking}
+                      defaultExpandExec={expandExec}
+                      thinkingSignal={thinkingSignal}
+                      execSignal={execSignal}
+                      bulkFold={bulkFold}
+                      nowMs={turn.status === 'running' ? nowMs : 0}
+                      onOpenFile={handleOpenFile}
+                      onOpenLink={handleOpenLink}
+                      onCopyText={handleCopyText}
+                    />
+                  ))}
+                </>
+              );
+            })()}
           </div>
         )}
       </main>
