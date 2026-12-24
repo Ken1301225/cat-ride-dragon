@@ -1,113 +1,366 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { marked, type Token, type Tokens } from 'marked';
+import { CopyIcon } from './Icons.js';
 
-function renderInline(text: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0]!;
-    if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code key={`c-${key++}`} className="crd-inline-code">
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(<strong key={`b-${key++}`}>{token.slice(2, -2)}</strong>);
-    }
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
+export interface MarkdownTextProps {
+  text: string;
+  className?: string;
+  onOpenLink?: (url: string) => void;
+  onCopyCode?: (code: string) => void;
 }
 
-export const MarkdownText: React.FC<{ text: string; className?: string }> = ({ text, className }) => {
-  const blocks: React.ReactNode[] = [];
-  const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  let blockKey = 0;
+function isSafeHref(href: string | undefined): boolean {
+  if (!href) return false;
+  return /^https?:\/\//i.test(href) || /^mailto:/i.test(href);
+}
 
-  const pushProse = (chunk: string) => {
-    const lines = chunk.split(/\r?\n/);
-    let listItems: string[] = [];
+function renderInlineTokens(
+  tokens: Token[] | undefined,
+  keyPrefix: string,
+  onOpenLink?: (url: string) => void,
+): React.ReactNode[] {
+  if (!tokens || tokens.length === 0) return [];
+  const out: React.ReactNode[] = [];
 
-    const flushList = () => {
-      if (listItems.length === 0) return;
-      blocks.push(
-        <ul key={`ul-${blockKey++}`} className="crd-md-list">
-          {listItems.map((item, idx) => (
-            <li key={idx}>{renderInline(item)}</li>
-          ))}
-        </ul>,
-      );
-      listItems = [];
-    };
-
-    for (const line of lines) {
-      const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
-      if (bulletMatch) {
-        listItems.push(bulletMatch[1]!);
-        continue;
+  tokens.forEach((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case 'text': {
+        const t = tok as Tokens.Text;
+        if (t.tokens && t.tokens.length > 0) {
+          out.push(<React.Fragment key={key}>{renderInlineTokens(t.tokens, key, onOpenLink)}</React.Fragment>);
+        } else {
+          out.push(t.text);
+        }
+        break;
       }
-      flushList();
-      if (line.trim().length === 0) continue;
-      blocks.push(
-        <p key={`p-${blockKey++}`} className="crd-md-p">
-          {renderInline(line)}
-        </p>,
-      );
+      case 'strong': {
+        const t = tok as Tokens.Strong;
+        out.push(<strong key={key}>{renderInlineTokens(t.tokens, key, onOpenLink)}</strong>);
+        break;
+      }
+      case 'em': {
+        const t = tok as Tokens.Em;
+        out.push(<em key={key}>{renderInlineTokens(t.tokens, key, onOpenLink)}</em>);
+        break;
+      }
+      case 'del': {
+        const t = tok as Tokens.Del;
+        out.push(<del key={key}>{renderInlineTokens(t.tokens, key, onOpenLink)}</del>);
+        break;
+      }
+      case 'codespan': {
+        const t = tok as Tokens.Codespan;
+        out.push(
+          <code key={key} className="crd-inline-code">
+            {t.text}
+          </code>,
+        );
+        break;
+      }
+      case 'br': {
+        out.push(<br key={key} />);
+        break;
+      }
+      case 'escape': {
+        const t = tok as Tokens.Escape;
+        out.push(t.text);
+        break;
+      }
+      case 'link': {
+        const t = tok as Tokens.Link;
+        const safe = isSafeHref(t.href);
+        const label =
+          t.tokens && t.tokens.length > 0
+            ? renderInlineTokens(t.tokens, key, onOpenLink)
+            : t.text || t.href;
+        if (safe) {
+          out.push(
+            <a
+              key={key}
+              href={t.href}
+              className="crd-md-link"
+              title={t.title || t.href}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => {
+                if (onOpenLink) {
+                  e.preventDefault();
+                  onOpenLink(t.href);
+                }
+              }}
+            >
+              {label}
+            </a>,
+          );
+        } else {
+          out.push(<span key={key}>{label}</span>);
+        }
+        break;
+      }
+      case 'image': {
+        const t = tok as Tokens.Image;
+        out.push(
+          <span key={key} className="crd-inline-code">
+            {t.text || t.href}
+          </span>,
+        );
+        break;
+      }
+      default: {
+        if ('text' in tok && typeof tok.text === 'string') {
+          out.push(tok.text);
+        } else if ('raw' in tok && typeof tok.raw === 'string') {
+          out.push(tok.raw);
+        }
+        break;
+      }
     }
-    flushList();
-  };
+  });
 
-  while ((match = fenceRegex.exec(text)) !== null) {
-    if (match.index > cursor) {
-      pushProse(text.slice(cursor, match.index));
+  return out;
+}
+
+function renderBlockTokens(
+  tokens: Token[],
+  keyPrefix: string,
+  onOpenLink?: (url: string) => void,
+  onCopyCode?: (code: string) => void,
+): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+
+  tokens.forEach((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case 'space':
+        break;
+      case 'heading': {
+        const t = tok as Tokens.Heading;
+        const depth = Math.min(6, Math.max(1, t.depth));
+        const Tag = `h${depth}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
+        out.push(
+          <Tag key={key} className={`crd-md-h crd-md-h${depth}`}>
+            {renderInlineTokens(t.tokens, key, onOpenLink)}
+          </Tag>,
+        );
+        break;
+      }
+      case 'paragraph': {
+        const t = tok as Tokens.Paragraph;
+        out.push(
+          <p key={key} className="crd-md-p">
+            {renderInlineTokens(t.tokens, key, onOpenLink)}
+          </p>,
+        );
+        break;
+      }
+      case 'text': {
+        const t = tok as Tokens.Text;
+        out.push(
+          <span key={key} className="crd-md-text">
+            {t.tokens ? renderInlineTokens(t.tokens, key, onOpenLink) : t.text}
+          </span>,
+        );
+        break;
+      }
+      case 'code': {
+        const t = tok as Tokens.Code;
+        const lang = t.lang?.trim() || 'code';
+        out.push(
+          <div key={key} className="crd-code-block">
+            <div className="crd-code-head">
+              <span className="crd-code-lang">{lang}</span>
+              {onCopyCode && (
+                <button
+                  type="button"
+                  className="crd-copy-mini"
+                  title="Copy code"
+                  onClick={() => onCopyCode(t.text)}
+                >
+                  <CopyIcon />
+                  <span>Copy</span>
+                </button>
+              )}
+            </div>
+            <pre className="crd-code-pre">{t.text}</pre>
+          </div>,
+        );
+        break;
+      }
+      case 'blockquote': {
+        const t = tok as Tokens.Blockquote;
+        out.push(
+          <blockquote key={key} className="crd-md-quote">
+            {renderBlockTokens(t.tokens, key, onOpenLink, onCopyCode)}
+          </blockquote>,
+        );
+        break;
+      }
+      case 'list': {
+        const t = tok as Tokens.List;
+        const ListTag = t.ordered ? 'ol' : 'ul';
+        out.push(
+          <ListTag
+            key={key}
+            start={t.ordered && typeof t.start === 'number' ? t.start : undefined}
+            className={`crd-md-list ${t.ordered ? 'ordered' : 'unordered'}`}
+          >
+            {t.items.map((item, itemIdx) => {
+              const itemKey = `${key}-li-${itemIdx}`;
+              return (
+                <li key={itemKey} className={item.task ? 'crd-md-task-item' : undefined}>
+                  {item.task && (
+                    <input
+                      type="checkbox"
+                      className="crd-md-checkbox"
+                      checked={Boolean(item.checked)}
+                      readOnly
+                    />
+                  )}
+                  <div className="crd-md-li-body">
+                    {renderBlockTokens(item.tokens, itemKey, onOpenLink, onCopyCode)}
+                  </div>
+                </li>
+              );
+            })}
+          </ListTag>,
+        );
+        break;
+      }
+      case 'table': {
+        const t = tok as Tokens.Table;
+        out.push(
+          <div key={key} className="crd-md-table-wrap">
+            <table className="crd-md-table">
+              <thead>
+                <tr>
+                  {t.header.map((cell, ci) => (
+                    <th key={`${key}-th-${ci}`} style={{ textAlign: t.align[ci] ?? undefined }}>
+                      {renderInlineTokens(cell.tokens, `${key}-th-${ci}`, onOpenLink)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {t.rows.map((row, ri) => (
+                  <tr key={`${key}-tr-${ri}`}>
+                    {row.map((cell, ci) => (
+                      <td key={`${key}-td-${ri}-${ci}`} style={{ textAlign: t.align[ci] ?? undefined }}>
+                        {renderInlineTokens(cell.tokens, `${key}-td-${ri}-${ci}`, onOpenLink)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        break;
+      }
+      case 'hr': {
+        out.push(<hr key={key} className="crd-md-hr" />);
+        break;
+      }
+      case 'html': {
+        const t = tok as Tokens.HTML;
+        if (t.text.trim()) {
+          out.push(
+            <pre key={key} className="crd-code-pre">
+              {t.text.trim()}
+            </pre>,
+          );
+        }
+        break;
+      }
+      default: {
+        if ('raw' in tok && typeof tok.raw === 'string' && tok.raw.trim()) {
+          out.push(
+            <p key={key} className="crd-md-p">
+              {tok.raw.trim()}
+            </p>,
+          );
+        }
+        break;
+      }
     }
-    const lang = match[1]?.trim();
-    const code = match[2] ?? '';
-    blocks.push(
-      <div key={`code-${blockKey++}`} className="crd-code-block">
-        {lang && <div className="crd-code-lang">{lang}</div>}
-        <pre className="crd-code-pre">{code.replace(/\n$/, '')}</pre>
-      </div>,
-    );
-    cursor = match.index + match[0]!.length;
-  }
+  });
 
-  if (cursor < text.length) {
-    pushProse(text.slice(cursor));
-  }
+  return out;
+}
 
-  return <div className={`crd-md ${className ?? ''}`}>{blocks}</div>;
+export const MarkdownText: React.FC<MarkdownTextProps> = ({
+  text,
+  className,
+  onOpenLink,
+  onCopyCode,
+}) => {
+  const tokens = useMemo(() => {
+    const normalized = text.replace(/\r\n/g, '\n');
+    return marked.lexer(normalized, { gfm: true, breaks: true });
+  }, [text]);
+
+  return (
+    <div className={`crd-md ${className ?? ''}`}>
+      {renderBlockTokens(tokens, 'md', onOpenLink, onCopyCode)}
+    </div>
+  );
 };
 
+export interface ParsedDiffLine {
+  index: number;
+  kind: 'file' | 'hunk' | 'add' | 'del' | 'ctx';
+  text: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
+export function parseDiffLines(diff: string): ParsedDiffLine[] {
+  const rawLines = diff.split(/\r?\n/);
+  const result: ParsedDiffLine[] = [];
+  let oldNum = 0;
+  let newNum = 0;
+
+  rawLines.forEach((line, index) => {
+    if (line.startsWith('diff --git ') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+      result.push({ index, kind: 'file', text: line });
+      return;
+    }
+    if (line.startsWith('@@')) {
+      const m = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (m) {
+        oldNum = Number(m[1]);
+        newNum = Number(m[2]);
+      }
+      result.push({ index, kind: 'hunk', text: line });
+      return;
+    }
+    if (line.startsWith('+')) {
+      result.push({ index, kind: 'add', text: line, newLine: newNum });
+      newNum += 1;
+      return;
+    }
+    if (line.startsWith('-')) {
+      result.push({ index, kind: 'del', text: line, oldLine: oldNum });
+      oldNum += 1;
+      return;
+    }
+    result.push({ index, kind: 'ctx', text: line, oldLine: oldNum || undefined, newLine: newNum || undefined });
+    if (oldNum > 0) oldNum += 1;
+    if (newNum > 0) newNum += 1;
+  });
+
+  return result;
+}
+
 export const DiffView: React.FC<{ diff: string }> = ({ diff }) => {
-  const lines = diff.split(/\r?\n/);
+  const lines = useMemo(() => parseDiffLines(diff), [diff]);
   return (
     <pre className="crd-diff-pre">
-      {lines.map((line, i) => {
-        let cls = 'crd-diff-ctx';
-        if (line.startsWith('--- ') || line.startsWith('+++ ')) cls = 'crd-diff-file';
-        else if (line.startsWith('@@')) cls = 'crd-diff-hunk';
-        else if (line.startsWith('+')) cls = 'crd-diff-add';
-        else if (line.startsWith('-')) cls = 'crd-diff-del';
-        return (
-          <div key={i} className={cls}>
-            {line || ' '}
-          </div>
-        );
-      })}
+      {lines.map((line) => (
+        <div key={line.index} className={`crd-diff-${line.kind}`}>
+          {line.text || ' '}
+        </div>
+      ))}
     </pre>
   );
 };

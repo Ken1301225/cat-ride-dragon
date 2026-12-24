@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { FileTouch, Run, SandboxMode, TokenUsage, TraceEvent, Turn } from '../../shared/types.js';
+import { detectGitBranch } from '../git-diff.js';
 import { truncateDetail } from './codex-parser.js';
 
 export interface CodexSessionScannerOptions {
@@ -434,6 +435,7 @@ export function parseRolloutFile(
     id: `ext-${sessionId}`,
     source: 'external',
     rolloutPath: filePath,
+    gitBranch: detectGitBranch(cwd),
     executor: 'codex',
     title,
     cwd,

@@ -7,8 +7,9 @@ You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_r
 - Always use `cat-ride-dragon_rider` tools instead so the side pane opens automatically and streams Codex's reasoning, shell commands, touched files, and Cat ↔ Dragon communication live.
 
 ## Orchestrator (Cat) ↔ Executor (Dragon) Workflow
-1. **Dispatch (`dragon_ride` with `action: "dispatch"`):**
+1. **Dispatch (`dragon_ride` with `action: "dispatch"` or `"dispatch_parallel"`):**
    - Always pass `conversationId` (from `<user_information>`), a short 3–8 word `title`, an explicit absolute `cwd`, and a self-contained `prompt` specifying the goal, constraints, and verification commands Codex should run.
+   - For independent parallel subtasks or racing two implementation approaches (Orca workflow), use `action: "dispatch_parallel"` with `tasks: [{ title, prompt }]` — each pod runs in its own isolated Git worktree so parallel Dragons never collide on files.
    - Default `sandbox` is `"workspace-write"`. Use `"read-only"` for audits/reviews.
    - `dragon_ride(action="dispatch")` returns immediately with `runId` and opens the side pane at `t = 0`.
 2. **Monitor (`dragon_wait`):**

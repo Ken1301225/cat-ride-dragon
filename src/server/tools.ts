@@ -60,9 +60,9 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
         'Open the Cat Ride Dragon side pane or control a Codex executor run (dispatch, reply, stop). Call with {} to open the pane; call with action="dispatch" to launch a Codex task and stream it live in the side pane.',
       inputSchema: {
         action: z
-          .enum(['open', 'dispatch', 'reply', 'stop'])
+          .enum(['open', 'dispatch', 'dispatch_parallel', 'reply', 'stop'])
           .optional()
-          .describe('Action to perform. Defaults to "open".'),
+          .describe('Action to perform. Defaults to "open". Use "dispatch_parallel" for Orca-style isolated parallel Codex pods.'),
         conversationId: z
           .string()
           .optional()
@@ -70,7 +70,18 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
         runId: z.string().optional().describe('Target run ID (optional for open, required for reply/stop).'),
         title: z.string().optional().describe('Short 3-8 word label for a dispatched run.'),
         prompt: z.string().optional().describe('Task brief (dispatch) or follow-up instruction (reply).'),
-        cwd: z.string().optional().describe('Absolute working directory for dispatch.'),
+        tasks: z
+          .array(
+            z.object({
+              title: z.string().min(1),
+              prompt: z.string().min(1),
+              model: z.string().optional(),
+              sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
+            }),
+          )
+          .optional()
+          .describe('Parallel task definitions for action="dispatch_parallel" (defaults to isolated git worktrees).'),
+        cwd: z.string().optional().describe('Absolute working directory for dispatch / dispatch_parallel.'),
         sandbox: z
           .enum(['read-only', 'workspace-write', 'danger-full-access'])
           .optional()
@@ -127,6 +138,42 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
               {
                 type: 'text' as const,
                 text: `Dispatched "${run.title}" to Codex (${run.id}, sandbox=${run.sandbox}). Side pane opened for live streaming. Call dragon_wait(runId="${run.id}") to monitor progress.`,
+              },
+            ],
+            structuredContent: state as unknown as Record<string, unknown>,
+          };
+        }
+
+        if (action === 'dispatch_parallel') {
+          if (!args.tasks || args.tasks.length === 0) {
+            return errorResult('dispatch_parallel requires a non-empty tasks array.');
+          }
+          if (!args.cwd?.trim()) {
+            return errorResult('dispatch_parallel requires an absolute cwd path.');
+          }
+          const created = runManager.dispatchParallel({
+            tasks: args.tasks.map((t) => ({
+              title: t.title.trim(),
+              prompt: t.prompt.trim(),
+              model: t.model,
+              sandbox: t.sandbox as SandboxMode | undefined,
+            })),
+            cwd: args.cwd.trim(),
+            conversationId: args.conversationId,
+            sandbox: args.sandbox as SandboxMode | undefined,
+            model: args.model,
+            worktree: args.worktree,
+          });
+          const first = created[0]!;
+          const state = runManager.getState(args.conversationId ?? first.conversationId, first.id);
+          const summaryLines = created.map(
+            (r) => `- ${r.id}: "${r.title}" (worktree=${Boolean(r.worktree)}, group=${r.podGroup})`,
+          );
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: `Dispatched ${created.length} parallel Codex pods:\n${summaryLines.join('\n')}\nCall dragon_wait on each runId to monitor progress.`,
               },
             ],
             structuredContent: state as unknown as Record<string, unknown>,
@@ -431,6 +478,73 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
       try {
         const run = runManager.stop(args.runId, true);
         const state = runManager.getState(run.conversationId, run.id);
+        return {
+          content: [{ type: 'text' as const, text: 'ok' }],
+          structuredContent: state as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return errorResult(formatError(err));
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_diff',
+    {
+      title: 'Get Run Diff for Review',
+      description: 'App-only tool to load live git or trace unified diffs for Orca-style inline code review.',
+      inputSchema: {
+        runId: z.string(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const diff = runManager.getDiff(args.runId);
+        return {
+          content: [{ type: 'text' as const, text: 'ok' }],
+          structuredContent: diff as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return errorResult(formatError(err));
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_create_run',
+    {
+      title: 'Create New Dragon Pod',
+      description: 'App-only tool to spawn a new Codex pod directly from the side pane.',
+      inputSchema: {
+        title: z.string().min(1),
+        prompt: z.string().min(1),
+        cwd: z.string().min(1),
+        conversationId: z.string().optional(),
+        sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
+        worktree: z.boolean().optional(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const run = runManager.dispatch({
+          title: args.title.trim(),
+          prompt: args.prompt.trim(),
+          cwd: args.cwd.trim(),
+          conversationId: args.conversationId,
+          sandbox: args.sandbox as SandboxMode | undefined,
+          worktree: args.worktree,
+        });
+        const state = runManager.getState(args.conversationId ?? run.conversationId, run.id);
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,

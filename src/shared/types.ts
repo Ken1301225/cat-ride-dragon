@@ -67,6 +67,8 @@ export interface Run {
   conversationId?: string;
   source?: RunSource;
   rolloutPath?: string;
+  podGroup?: string;
+  gitBranch?: string;
   executor: ExecutorKind;
   title: string;
   cwd: string;
@@ -85,11 +87,14 @@ export interface RunSummary {
   id: string;
   conversationId?: string;
   source?: RunSource;
+  podGroup?: string;
+  gitBranch?: string;
   executor: ExecutorKind;
   title: string;
   cwd: string;
   sandbox: SandboxMode;
   model?: string;
+  worktree?: boolean;
   sessionId?: string;
   status: RunStatus;
   createdAt: string;
@@ -167,4 +172,21 @@ export interface TurnInspectResult {
   runId: string;
   turn: TurnHeader;
   events: TraceEvent[];
+}
+
+export interface DiffFileEntry {
+  path: string;
+  displayPath: string;
+  action: FileTouch['action'];
+  additions: number;
+  deletions: number;
+  diff: string;
+  source: 'git' | 'trace';
+}
+
+export interface RunDiffResponse {
+  runId: string;
+  cwd: string;
+  gitBranch?: string;
+  files: DiffFileEntry[];
 }

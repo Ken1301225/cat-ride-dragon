@@ -70,12 +70,73 @@ describe('Cat Ride Dragon MCP Server', () => {
     });
     expect(toolsWithEntrypoints.map((t) => t.name)).toEqual(['dragon_ride']);
 
-    for (const appTool of ['app_get_state', 'app_poll_run', 'app_send_dragon', 'app_stop_run']) {
+    for (const appTool of [
+      'app_get_state',
+      'app_poll_run',
+      'app_send_dragon',
+      'app_stop_run',
+      'app_get_diff',
+      'app_create_run',
+    ]) {
       const tool = byName.get(appTool);
       expect(tool).toBeDefined();
       const vis = ((tool?._meta as Record<string, unknown>)?.ui as Record<string, unknown>)?.visibility;
       expect(vis).toEqual(['app']);
     }
+  });
+
+  it('supports Orca-style dispatch_parallel, app_create_run, and app_get_diff', async () => {
+    const { client } = await setupClientServer();
+
+    const parallel = await client.callTool({
+      name: 'dragon_ride',
+      arguments: {
+        action: 'dispatch_parallel',
+        cwd: os.tmpdir(),
+        conversationId: 'conv-par',
+        worktree: false,
+        tasks: [
+          { title: 'Pod Alpha', prompt: 'fast-task alpha' },
+          { title: 'Pod Beta', prompt: 'fast-task beta' },
+        ],
+      },
+    });
+    expect(parallel.isError).toBeFalsy();
+    const parData = parallel.structuredContent as { runs: Array<{ id: string; podGroup?: string }> };
+    expect(parData.runs).toHaveLength(2);
+    expect(parData.runs[0]!.podGroup).toBeDefined();
+    expect(parData.runs[0]!.podGroup).toBe(parData.runs[1]!.podGroup);
+
+    await Promise.all(
+      parData.runs.map((r) => client.callTool({ name: 'dragon_wait', arguments: { runId: r.id, timeoutSeconds: 10 } })),
+    );
+
+    const diffRes = await client.callTool({
+      name: 'app_get_diff',
+      arguments: { runId: parData.runs[0]!.id },
+    });
+    expect(diffRes.isError).toBeFalsy();
+    const diffData = diffRes.structuredContent as { runId: string; files: unknown[] };
+    expect(diffData.runId).toBe(parData.runs[0]!.id);
+    expect(Array.isArray(diffData.files)).toBe(true);
+
+    const created = await client.callTool({
+      name: 'app_create_run',
+      arguments: {
+        title: 'User spawned pod',
+        prompt: 'fast-task manual',
+        cwd: os.tmpdir(),
+        sandbox: 'workspace-write',
+        worktree: false,
+      },
+    });
+    expect(created.isError).toBeFalsy();
+    const createdState = created.structuredContent as { activeRun?: { id: string; title: string } };
+    expect(createdState.activeRun?.title).toBe('User spawned pod');
+    await client.callTool({
+      name: 'dragon_wait',
+      arguments: { runId: createdState.activeRun!.id, timeoutSeconds: 10 },
+    });
   });
 
   it('supports opening with {}, dispatching, waiting, and sending Tell Dragon turns', async () => {

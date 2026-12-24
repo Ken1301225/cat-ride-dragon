@@ -5,6 +5,7 @@ import type {
   PollResponse,
   QueueMode,
   Run,
+  RunDiffResponse,
   RunSummary,
   SandboxMode,
   TraceEvent,
@@ -18,11 +19,29 @@ import type {
 import type { ParsedCodexSignal, TraceEventPayload } from './adapters/codex-parser.js';
 import type { CodexSessionScanner } from './adapters/codex-session-scanner.js';
 import type { ExecutorAdapter, RunningProcessHandle } from './adapters/types.js';
+import { collectRunDiff, detectGitBranch } from './git-diff.js';
 import type { RunStore } from './run-store.js';
 
 export interface DispatchParams {
   title: string;
   prompt: string;
+  cwd: string;
+  conversationId?: string;
+  podGroup?: string;
+  sandbox?: SandboxMode;
+  model?: string;
+  worktree?: boolean;
+}
+
+export interface ParallelTaskSpec {
+  title: string;
+  prompt: string;
+  model?: string;
+  sandbox?: SandboxMode;
+}
+
+export interface DispatchParallelParams {
+  tasks: ParallelTaskSpec[];
   cwd: string;
   conversationId?: string;
   sandbox?: SandboxMode;
@@ -85,11 +104,14 @@ function toRunSummary(run: Run): RunSummary {
     id: run.id,
     conversationId: run.conversationId,
     source: run.source ?? 'managed',
+    podGroup: run.podGroup,
+    gitBranch: run.gitBranch,
     executor: run.executor,
     title: run.title,
     cwd: run.cwd,
     sandbox: run.sandbox,
     model: run.model,
+    worktree: run.worktree,
     sessionId: run.sessionId,
     status: run.status,
     createdAt: run.createdAt,
@@ -131,6 +153,8 @@ export class RunManager {
       id: makeRunId(),
       conversationId: params.conversationId,
       source: 'managed',
+      podGroup: params.podGroup,
+      gitBranch: detectGitBranch(params.cwd),
       executor: this.adapter.kind,
       title: params.title.trim() || 'Codex task',
       cwd: params.cwd,
@@ -159,6 +183,31 @@ export class RunManager {
     this.store.saveRun(run);
     this.pumpQueue(run.id);
     return this.store.getRun(run.id)!;
+  }
+
+  dispatchParallel(params: DispatchParallelParams): Run[] {
+    if (!params.tasks.length) {
+      throw new Error('dispatch_parallel requires at least one task.');
+    }
+    const podGroup = `pod-${crypto.randomBytes(3).toString('hex')}`;
+    const useWorktree = params.worktree ?? Boolean(detectGitBranch(params.cwd));
+    return params.tasks.map((task) =>
+      this.dispatch({
+        title: task.title,
+        prompt: task.prompt,
+        cwd: params.cwd,
+        conversationId: params.conversationId,
+        podGroup,
+        sandbox: task.sandbox ?? params.sandbox ?? 'workspace-write',
+        model: task.model ?? params.model,
+        worktree: useWorktree,
+      }),
+    );
+  }
+
+  getDiff(runId: string): RunDiffResponse {
+    const run = this.requireRunAnywhere(runId);
+    return collectRunDiff(run);
   }
 
   reply(params: ReplyParams): { run: Run; turn: Turn } {
