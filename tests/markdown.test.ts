@@ -65,4 +65,46 @@ describe('MarkdownText GFM rendering', () => {
     expect(html).toContain('unset HTTP_PROXY');
     expect(html).not.toContain('```bash');
   });
+
+  it('renders inline and display LaTeX math (\\(...\\), \\[...\\], $...$, $$...$$) via KaTeX without turning = into a heading', () => {
+    const md = [
+      '- \\(q\\), gate, and raw head.',
+      '- \\(Q_1^-\\), \\(Q_2^-\\), their minimum.',
+      '',
+      'Finally, evaluate a counterfactual crossed diagnostic,',
+      '',
+      '\\[',
+      '\\Delta_{ij}',
+      '=',
+      '\\gamma q_i(s,a)',
+      '\\mathbb E[V_j(s\')],',
+      '\\]',
+      '',
+      'with \\(i,j\\in\\{\\mathrm{raw},\\mathrm{gated}\\}\\).',
+      '',
+      'Inline dollar math: $x^2 + y^2 = z^2$ and block:',
+      '',
+      '$$\\sum_{i=1}^n x_i$$',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(React.createElement(MarkdownText, { text: md }));
+
+    expect(html).toContain('katex');
+    expect(html).toContain('katex-display');
+    expect(html).not.toContain('<h1');
+    expect(html).not.toContain('<h2');
+    expect(html).not.toContain('\\Delta_{ij}');
+    expect(html).not.toContain('\\mathrm{raw}');
+    expect(html).not.toContain('(Q_1^-)');
+  });
+
+  it('does not misparse currency amounts or shell variables in code as LaTeX math', () => {
+    const md = 'Budget is $100 to $250, and run `echo $HOME` or:\n\n```bash\necho $PATH\n```';
+    const html = renderToStaticMarkup(React.createElement(MarkdownText, { text: md }));
+
+    expect(html).not.toContain('class="katex"');
+    expect(html).toContain('$100 to $250');
+    expect(html).toContain('echo $HOME');
+    expect(html).toContain('echo $PATH');
+  });
 });

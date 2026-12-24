@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { marked, type Token, type Tokens } from 'marked';
+import katex from 'katex';
+import { Marked, type Token, type Tokens, type TokenizerAndRendererExtension } from 'marked';
 import { CopyIcon } from './Icons.js';
 
 export interface MarkdownTextProps {
@@ -8,6 +9,155 @@ export interface MarkdownTextProps {
   onOpenLink?: (url: string) => void;
   onCopyCode?: (code: string) => void;
 }
+
+interface MathBlockToken {
+  type: 'mathBlock';
+  raw: string;
+  text: string;
+}
+
+interface MathInlineToken {
+  type: 'mathInline';
+  raw: string;
+  text: string;
+  displayMode: boolean;
+}
+
+const mathBlockExtension: TokenizerAndRendererExtension = {
+  name: 'mathBlock',
+  level: 'block',
+  start(src: string) {
+    const m = src.match(/(?:^|\n)[ \t]{0,3}(?:\\\[|\$\$)/);
+    return m?.index;
+  },
+  tokenizer(src: string): MathBlockToken | undefined {
+    // Match \[ ... \] (single or multi-line)
+    const bracketMatch = src.match(/^[ \t]{0,3}\\\[([\s\S]+?)\\\][ \t]*(?:\n+|$)/);
+    if (bracketMatch) {
+      return {
+        type: 'mathBlock',
+        raw: bracketMatch[0],
+        text: bracketMatch[1]!.trim(),
+      };
+    }
+
+    // Match $$ ... $$ (single or multi-line)
+    const dollarMatch = src.match(/^[ \t]{0,3}\$\$([\s\S]+?)\$\$[ \t]*(?:\n+|$)/);
+    if (dollarMatch && dollarMatch[1]!.trim().length > 0) {
+      return {
+        type: 'mathBlock',
+        raw: dollarMatch[0],
+        text: dollarMatch[1]!.trim(),
+      };
+    }
+
+    return undefined;
+  },
+};
+
+const mathInlineExtension: TokenizerAndRendererExtension = {
+  name: 'mathInline',
+  level: 'inline',
+  start(src: string) {
+    const m = src.match(/\\\(|\\\[|\$/);
+    return m?.index;
+  },
+  tokenizer(src: string): MathInlineToken | undefined {
+    // Match \( ... \)
+    const parenMatch = src.match(/^\\\(([\s\S]+?)\\\)/);
+    if (parenMatch) {
+      return {
+        type: 'mathInline',
+        raw: parenMatch[0],
+        text: parenMatch[1]!.trim(),
+        displayMode: false,
+      };
+    }
+
+    // Match inline \[ ... \] inside a paragraph or list item
+    const bracketMatch = src.match(/^\\\[([\s\S]+?)\\\]/);
+    if (bracketMatch) {
+      return {
+        type: 'mathInline',
+        raw: bracketMatch[0],
+        text: bracketMatch[1]!.trim(),
+        displayMode: true,
+      };
+    }
+
+    // Match inline $$ ... $$
+    const doubleDollar = src.match(/^\$\$([\s\S]+?)\$\$/);
+    if (doubleDollar && doubleDollar[1]!.trim().length > 0) {
+      return {
+        type: 'mathInline',
+        raw: doubleDollar[0],
+        text: doubleDollar[1]!.trim(),
+        displayMode: true,
+      };
+    }
+
+    // Match inline $ ... $ while rejecting currency like "$100 to $250"
+    if (src.startsWith('$') && !src.startsWith('$$')) {
+      const singleDollar = src.match(/^\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/);
+      if (singleDollar) {
+        const inner = singleDollar[1]!;
+        // Guard against accidental plain-prose currency spans like "$100 to $250"
+        const looksLikeCurrencyRange = /^\d[\d,.]*\s+[a-zA-Z]/.test(inner) && !/[\\^_=+\-*/<>]/.test(inner);
+        if (!looksLikeCurrencyRange) {
+          return {
+            type: 'mathInline',
+            raw: singleDollar[0],
+            text: inner.trim(),
+            displayMode: false,
+          };
+        }
+      }
+    }
+
+    return undefined;
+  },
+};
+
+const mdParser = new Marked({
+  gfm: true,
+  breaks: true,
+  extensions: [mathBlockExtension, mathInlineExtension],
+});
+
+function renderKatexHtml(expr: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(expr, {
+      displayMode,
+      throwOnError: false,
+      strict: 'ignore',
+      trust: false,
+      output: 'html',
+    });
+  } catch {
+    return '';
+  }
+}
+
+const MathNode: React.FC<{ expr: string; displayMode: boolean }> = ({ expr, displayMode }) => {
+  const html = useMemo(() => renderKatexHtml(expr, displayMode), [expr, displayMode]);
+  if (!html) {
+    return <code className="crd-inline-code">{expr}</code>;
+  }
+  if (displayMode) {
+    return (
+      <div
+        className="crd-math-block"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  return (
+    <span
+      className="crd-math-inline"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+};
 
 function isSafeHref(href: string | undefined): boolean {
   if (!href) return false;
@@ -25,6 +175,11 @@ function renderInlineTokens(
   tokens.forEach((tok, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (tok.type) {
+      case 'mathInline': {
+        const t = tok as unknown as MathInlineToken;
+        out.push(<MathNode key={key} expr={t.text} displayMode={t.displayMode} />);
+        break;
+      }
       case 'text': {
         const t = tok as Tokens.Text;
         if (t.tokens && t.tokens.length > 0) {
@@ -134,6 +289,11 @@ function renderBlockTokens(
     switch (tok.type) {
       case 'space':
         break;
+      case 'mathBlock': {
+        const t = tok as unknown as MathBlockToken;
+        out.push(<MathNode key={key} expr={t.text} displayMode={true} />);
+        break;
+      }
       case 'heading': {
         const t = tok as Tokens.Heading;
         const depth = Math.min(6, Math.max(1, t.depth));
@@ -296,7 +456,7 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
 }) => {
   const tokens = useMemo(() => {
     const normalized = text.replace(/\r\n/g, '\n');
-    return marked.lexer(normalized, { gfm: true, breaks: true });
+    return mdParser.lexer(normalized);
   }, [text]);
 
   return (
