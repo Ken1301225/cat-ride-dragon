@@ -29,7 +29,7 @@ import {
 } from './components/Icons.js';
 import { JumpPalette } from './components/JumpPalette.js';
 import { NewPodModal } from './components/NewPodModal.js';
-import { TurnCard } from './components/TurnCard.js';
+import { type BulkFoldSignal, TurnCard } from './components/TurnCard.js';
 
 type WorkspaceTab = 'dialogue' | 'activity' | 'review';
 
@@ -94,6 +94,7 @@ export const App: React.FC = () => {
   const [activeRun, setActiveRun] = useState<Run | null>(null);
   const [tab, setTab] = useState<WorkspaceTab>('dialogue');
   const [showTraces, setShowTraces] = useState(true);
+  const [bulkFold, setBulkFold] = useState<BulkFoldSignal | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newPodOpen, setNewPodOpen] = useState(false);
   const [diffData, setDiffData] = useState<RunDiffResponse | null>(null);
@@ -657,14 +658,29 @@ export const App: React.FC = () => {
 
               <div className="crd-toolbar-right">
                 {tab === 'dialogue' && (
-                  <button
-                    type="button"
-                    className={`crd-toggle-pill ${showTraces ? 'on' : ''}`}
-                    onClick={() => setShowTraces((v) => !v)}
-                    title="Toggle inline execution traces inside dialogue"
-                  >
-                    {showTraces ? 'Traces on' : 'Chat only'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="crd-toggle-pill"
+                      onClick={() =>
+                        setBulkFold((prev) => ({
+                          mode: prev?.mode === 'folded' ? 'expanded' : 'folded',
+                          version: (prev?.version ?? 0) + 1,
+                        }))
+                      }
+                      title="Fold or unfold all messages in this pod"
+                    >
+                      {bulkFold?.mode === 'folded' ? 'Unfold all' : 'Fold all'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`crd-toggle-pill ${showTraces ? 'on' : ''}`}
+                      onClick={() => setShowTraces((v) => !v)}
+                      title="Toggle inline execution traces inside dialogue"
+                    >
+                      {showTraces ? 'Traces on' : 'Chat only'}
+                    </button>
+                  </>
                 )}
                 {activeRun.status === 'running' && !isExternal && (
                   <button type="button" className="crd-stop-btn" onClick={() => void handleStop()}>
@@ -739,11 +755,13 @@ export const App: React.FC = () => {
           />
         ) : (
           <div className="crd-timeline">
-            {activeRun.turns.map((turn) => (
+            {activeRun.turns.map((turn, idx) => (
               <TurnCard
                 key={turn.id}
                 turn={turn}
+                isLatest={idx === activeRun.turns.length - 1}
                 showTraces={showTraces}
+                bulkFold={bulkFold}
                 nowMs={nowMs}
                 onOpenFile={(file) => void handleOpenFile(file)}
                 onOpenLink={handleOpenLink}

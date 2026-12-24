@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MarkdownText } from '../src/ui/components/MarkdownText.js';
+import { TurnCard, isLongMessage } from '../src/ui/components/TurnCard.js';
 
 describe('MarkdownText GFM rendering', () => {
   it('renders headings, bold, italic, strikethrough, inline code, and links without leaking raw markers', () => {
@@ -106,5 +107,37 @@ describe('MarkdownText GFM rendering', () => {
     expect(html).toContain('$100 to $250');
     expect(html).toContain('echo $HOME');
     expect(html).toContain('echo $PATH');
+  });
+
+  it('auto-clamps long messages in TurnCard and renders Fold/Unfold controls', () => {
+    const longPrompt = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: detailed requirements paragraph`).join('\n');
+    expect(isLongMessage(longPrompt)).toBe(true);
+
+    const html = renderToStaticMarkup(
+      React.createElement(TurnCard, {
+        turn: {
+          id: 'turn-1',
+          index: 1,
+          sender: 'cat',
+          prompt: longPrompt,
+          status: 'completed',
+          createdAt: '2026-12-23T00:00:00.000Z',
+          finalReply: 'Short reply.',
+          filesTouched: [],
+          events: [],
+          seenByCat: true,
+        },
+        isLatest: true,
+        showTraces: true,
+        nowMs: Date.now(),
+        onOpenFile: () => {},
+        onOpenLink: () => {},
+        onCopyText: () => {},
+      }),
+    );
+
+    expect(html).toContain('is-clamped');
+    expect(html).toContain('Unfold full message (16 lines)');
+    expect(html).toContain('▾ Fold');
   });
 });

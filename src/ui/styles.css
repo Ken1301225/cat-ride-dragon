@@ -771,11 +771,114 @@ body,
 }
 
 .crd-msg-body {
+  position: relative;
   width: 100%;
   min-width: 0;
   max-width: 100%;
   padding-left: 0;
   color: var(--crd-text);
+}
+
+.crd-msg-body.is-clamped {
+  max-height: 168px;
+  overflow: hidden;
+}
+
+.crd-clamp-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 54px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+  background: linear-gradient(to bottom, transparent 0%, var(--crd-bg-elev) 78%);
+}
+
+.crd-clamp-fade-reply {
+  background: linear-gradient(to bottom, transparent 0%, var(--crd-bg) 78%);
+}
+
+.crd-clamp-btn {
+  border: 1px solid var(--crd-border);
+  background: var(--crd-bg-subtle);
+  color: var(--crd-info);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: var(--crd-font);
+  transition: border-color 140ms var(--crd-ease), background 140ms var(--crd-ease);
+}
+
+.crd-clamp-btn:hover {
+  border-color: var(--crd-info);
+}
+
+.crd-fold-btn {
+  border: 1px solid var(--crd-border-subtle);
+  background: transparent;
+  color: var(--crd-text-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: var(--crd-font);
+  transition: color 140ms var(--crd-ease), border-color 140ms var(--crd-ease), background 140ms var(--crd-ease);
+}
+
+.crd-fold-btn:hover {
+  color: var(--crd-text);
+  border-color: var(--crd-border);
+  background: var(--crd-bg-subtle);
+}
+
+.crd-folded-preview {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px dashed var(--crd-border);
+  background: var(--crd-bg-subtle);
+  color: var(--crd-text-muted);
+  font-family: var(--crd-font);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms var(--crd-ease), color 140ms var(--crd-ease);
+}
+
+.crd-folded-preview:hover {
+  border-color: var(--crd-info);
+  color: var(--crd-text);
+}
+
+.crd-folded-inline {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.crd-folded-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crd-folded-meta {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--crd-info);
 }
 
 /* Intermediate Dragon Commentary */

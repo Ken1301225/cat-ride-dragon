@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { FileTouch, TraceEvent, Turn } from '../../shared/types.js';
 import {
   AlertIcon,
@@ -12,9 +12,18 @@ import {
 } from './Icons.js';
 import { DiffView, MarkdownText } from './MarkdownText.js';
 
+export type MessageFoldMode = 'expanded' | 'clamped' | 'folded';
+
+export interface BulkFoldSignal {
+  mode: 'folded' | 'expanded';
+  version: number;
+}
+
 interface TurnCardProps {
   turn: Turn;
+  isLatest: boolean;
   showTraces: boolean;
+  bulkFold?: BulkFoldSignal | null;
   nowMs: number;
   onOpenFile: (file: FileTouch) => void;
   onOpenLink: (url: string) => void;
@@ -26,6 +35,25 @@ function formatDuration(ms: number): string {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+export function countLines(text: string): number {
+  return text.trim().split(/\r?\n/).length;
+}
+
+export function isLongMessage(text: string): boolean {
+  return text.length > 480 || countLines(text) > 10;
+}
+
+function previewLine(text: string, maxLen = 110): string {
+  const first = text
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0) ?? '';
+  const cleaned = first.replace(/^[#>*\-\s]+/, '');
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1)}…`;
 }
 
 function splitTurnEvents(turn: Turn): {
@@ -40,7 +68,6 @@ function splitTurnEvents(turn: Turn): {
     if (evt.kind === 'agent_message') {
       const body = (evt.detail ?? evt.summary ?? '').trim();
       const finalBody = (turn.finalReply ?? '').trim();
-      // Preserve intermediate Dragon narrative updates so they render cleanly in Dialogue
       if (body && body !== finalBody) {
         if (!commentary.some((c) => (c.detail ?? c.summary).trim() === body)) {
           commentary.push(evt);
@@ -65,14 +92,30 @@ function splitTurnEvents(turn: Turn): {
 
 export const TurnCard: React.FC<TurnCardProps> = ({
   turn,
+  isLatest,
   showTraces,
+  bulkFold,
   nowMs,
   onOpenFile,
   onOpenLink,
   onCopyText,
 }) => {
+  const [promptMode, setPromptMode] = useState<MessageFoldMode>(() =>
+    isLongMessage(turn.prompt) ? 'clamped' : 'expanded',
+  );
+  const [replyMode, setReplyMode] = useState<MessageFoldMode>(() =>
+    !isLatest && turn.finalReply && isLongMessage(turn.finalReply) ? 'clamped' : 'expanded',
+  );
+  const [foldedCommentary, setFoldedCommentary] = useState<Record<number, boolean>>({});
   const [manualFold, setManualFold] = useState<boolean | null>(null);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (!bulkFold || bulkFold.version === 0) return;
+    setPromptMode(bulkFold.mode);
+    setReplyMode(bulkFold.mode);
+    setManualFold(bulkFold.mode === 'folded');
+  }, [bulkFold]);
 
   const { traceItems, commentary } = useMemo(() => splitTurnEvents(turn), [turn]);
 
@@ -106,6 +149,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
   };
 
+  const toggleMessageMode = (current: MessageFoldMode, setter: (next: MessageFoldMode) => void) => {
+    setter(current === 'expanded' ? 'folded' : 'expanded');
+  };
+
   const senderTitle =
     turn.sender === 'cat'
       ? 'Cat'
@@ -119,6 +166,12 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       : turn.sender === 'user'
         ? 'Direct order'
         : 'External prompt';
+
+  const promptLineCount = useMemo(() => countLines(turn.prompt), [turn.prompt]);
+  const replyLineCount = useMemo(
+    () => (turn.finalReply ? countLines(turn.finalReply) : 0),
+    [turn.finalReply],
+  );
 
   return (
     <article className={`crd-turn ${isRunning ? 'is-live' : ''}`}>
@@ -154,34 +207,90 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                       ? 'Stopped'
                       : 'Failed'}
             </span>
+            <button
+              type="button"
+              className="crd-fold-btn"
+              title={promptMode === 'expanded' ? 'Fold message' : 'Unfold full message'}
+              onClick={() => toggleMessageMode(promptMode, setPromptMode)}
+            >
+              {promptMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
+            </button>
           </div>
         </div>
 
-        <div className="crd-msg-body">
-          <MarkdownText
-            text={turn.prompt}
-            onOpenLink={onOpenLink}
-            onCopyCode={(code) => onCopyText(code, 'code block')}
-          />
-        </div>
+        {promptMode === 'folded' ? (
+          <button
+            type="button"
+            className="crd-folded-preview"
+            onClick={() => setPromptMode('expanded')}
+          >
+            <span className="crd-folded-text">{previewLine(turn.prompt)}</span>
+            <span className="crd-folded-meta">{promptLineCount} lines · Unfold</span>
+          </button>
+        ) : (
+          <div className={`crd-msg-body ${promptMode === 'clamped' ? 'is-clamped' : ''}`}>
+            <MarkdownText
+              text={turn.prompt}
+              onOpenLink={onOpenLink}
+              onCopyCode={(code) => onCopyText(code, 'code block')}
+            />
+            {promptMode === 'clamped' && (
+              <div className="crd-clamp-fade">
+                <button
+                  type="button"
+                  className="crd-clamp-btn"
+                  onClick={() => setPromptMode('expanded')}
+                >
+                  Unfold full message ({promptLineCount} lines) ▾
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Intermediate Dragon Commentary (live progress notes rendered cleanly as Markdown) */}
+      {/* Intermediate Dragon Commentary */}
       {commentary.length > 0 && (
         <div className="crd-commentary-list">
-          {commentary.map((evt) => (
-            <div key={evt.seq} className="crd-commentary-item">
-              <span className="crd-commentary-dot" aria-hidden="true" />
-              <div className="crd-commentary-body">
-                <MarkdownText
-                  text={evt.detail ?? evt.summary}
-                  className="crd-md-subtle"
-                  onOpenLink={onOpenLink}
-                  onCopyCode={(code) => onCopyText(code, 'code block')}
-                />
+          {commentary.map((evt) => {
+            const text = evt.detail ?? evt.summary;
+            const isFolded = foldedCommentary[evt.seq] ?? isLongMessage(text);
+            return (
+              <div key={evt.seq} className="crd-commentary-item">
+                <span className="crd-commentary-dot" aria-hidden="true" />
+                <div className="crd-commentary-body">
+                  {isFolded ? (
+                    <button
+                      type="button"
+                      className="crd-folded-preview crd-folded-inline"
+                      onClick={() => setFoldedCommentary((p) => ({ ...p, [evt.seq]: false }))}
+                    >
+                      <span className="crd-folded-text">{previewLine(text)}</span>
+                      <span className="crd-folded-meta">Unfold</span>
+                    </button>
+                  ) : (
+                    <>
+                      <MarkdownText
+                        text={text}
+                        className="crd-md-subtle"
+                        onOpenLink={onOpenLink}
+                        onCopyCode={(code) => onCopyText(code, 'code block')}
+                      />
+                      {isLongMessage(text) && (
+                        <button
+                          type="button"
+                          className="crd-output-btn"
+                          onClick={() => setFoldedCommentary((p) => ({ ...p, [evt.seq]: true }))}
+                        >
+                          ▴ Fold update
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -316,23 +425,56 @@ export const TurnCard: React.FC<TurnCardProps> = ({
               <span className="crd-author-name">Dragon</span>
               <span className="crd-author-role">Codex reply</span>
             </div>
+            <div className="crd-turn-meta">
+              <button
+                type="button"
+                className="crd-fold-btn"
+                title={replyMode === 'expanded' ? 'Fold reply' : 'Unfold full reply'}
+                onClick={() => toggleMessageMode(replyMode, setReplyMode)}
+              >
+                {replyMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
+              </button>
+              <button
+                type="button"
+                className="crd-copy-mini"
+                title="Copy Dragon reply"
+                onClick={() => onCopyText(turn.finalReply!, 'Dragon reply')}
+              >
+                <CopyIcon />
+                <span>Copy</span>
+              </button>
+            </div>
+          </div>
+
+          {replyMode === 'folded' ? (
             <button
               type="button"
-              className="crd-copy-mini"
-              title="Copy Dragon reply"
-              onClick={() => onCopyText(turn.finalReply!, 'Dragon reply')}
+              className="crd-folded-preview"
+              onClick={() => setReplyMode('expanded')}
             >
-              <CopyIcon />
-              <span>Copy</span>
+              <span className="crd-folded-text">{previewLine(turn.finalReply)}</span>
+              <span className="crd-folded-meta">{replyLineCount} lines · Unfold</span>
             </button>
-          </div>
-          <div className="crd-msg-body">
-            <MarkdownText
-              text={turn.finalReply}
-              onOpenLink={onOpenLink}
-              onCopyCode={(code) => onCopyText(code, 'code block')}
-            />
-          </div>
+          ) : (
+            <div className={`crd-msg-body ${replyMode === 'clamped' ? 'is-clamped' : ''}`}>
+              <MarkdownText
+                text={turn.finalReply}
+                onOpenLink={onOpenLink}
+                onCopyCode={(code) => onCopyText(code, 'code block')}
+              />
+              {replyMode === 'clamped' && (
+                <div className="crd-clamp-fade crd-clamp-fade-reply">
+                  <button
+                    type="button"
+                    className="crd-clamp-btn"
+                    onClick={() => setReplyMode('expanded')}
+                  >
+                    Unfold full reply ({replyLineCount} lines) ▾
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
