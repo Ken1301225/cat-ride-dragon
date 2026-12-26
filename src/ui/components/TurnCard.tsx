@@ -154,6 +154,13 @@ function splitTurnEvents(turn: Turn): {
   return { thinkingItems, execItems };
 }
 
+function shortChipPath(displayPath: string): string {
+  if (!displayPath.startsWith('/')) return displayPath;
+  const parts = displayPath.split('/').filter(Boolean);
+  if (parts.length <= 2) return displayPath;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
 function formatFileKindLabel(action: FileTouch['action']): { label: string; cls: string } {
   if (action === 'created') return { label: 'Added', cls: 'k-add' };
   if (action === 'deleted') return { label: 'Deleted', cls: 'k-del' };
@@ -664,7 +671,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                             <span className={`crd-file-action ${file.action}`}>
                               {file.action === 'created' ? 'A' : file.action === 'deleted' ? 'D' : 'M'}
                             </span>
-                            <span className="crd-file-name">{file.displayPath}</span>
+                            <span className="crd-file-name">{shortChipPath(file.displayPath)}</span>
                             {(file.additions !== undefined || file.deletions !== undefined) && (
                               <span className="crd-diff-nums">
                                 {file.additions ? <span className="add">+{file.additions}</span> : null}

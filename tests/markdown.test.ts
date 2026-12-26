@@ -267,4 +267,44 @@ describe('MarkdownText GFM rendering', () => {
     expect(trayHtml).toContain('50%');
     expect(trayHtml).toContain('~46s left');
   });
+
+  it('gives every rendered SVG icon in TurnCard explicit width and height attributes so no icon can expand unbounded', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(TurnCard, {
+        turn: {
+          id: 'turn-3',
+          index: 3,
+          sender: 'cat',
+          prompt: 'Fix latex config',
+          status: 'completed',
+          createdAt: '2026-12-26T00:00:00.000Z',
+          finalReply: 'Updated the config file cleanly.',
+          filesTouched: [
+            {
+              path: '/tmp/nvim-latex-fix/test.lua',
+              displayPath: 'test.lua',
+              action: 'modified',
+              additions: 3,
+              deletions: 2,
+            },
+          ],
+          events: [],
+          seenByCat: true,
+        },
+        isLatest: true,
+        nowMs: Date.now(),
+        onOpenFile: () => {},
+        onOpenLink: () => {},
+        onCopyText: () => {},
+      }),
+    );
+
+    const svgTags = html.match(/<svg\b[^>]*>/g) ?? [];
+    expect(svgTags.length).toBeGreaterThanOrEqual(3);
+    for (const tag of svgTags) {
+      expect(tag).toMatch(/\bwidth="\d+"/);
+      expect(tag).toMatch(/\bheight="\d+"/);
+    }
+    expect(html).toContain('class="touched-open-ic" width="12" height="12"');
+  });
 });
