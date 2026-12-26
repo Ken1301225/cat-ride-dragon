@@ -9,6 +9,7 @@ import type {
   RunSummary,
   SandboxMode,
   TraceEvent,
+  TrackedJob,
   Turn,
   TurnHeader,
   TurnInspectResult,
@@ -20,6 +21,8 @@ import type { ParsedCodexSignal, TraceEventPayload } from './adapters/codex-pars
 import type { CodexSessionScanner } from './adapters/codex-session-scanner.js';
 import type { ExecutorAdapter, RunningProcessHandle } from './adapters/types.js';
 import { collectRunDiff, detectGitBranch } from './git-diff.js';
+import type { JobTracker, StartJobParams, UpdateJobParams } from './job-tracker.js';
+import { parseProgressFromText } from './progress-parser.js';
 import type { RunStore } from './run-store.js';
 
 export interface DispatchParams {
@@ -84,6 +87,7 @@ function toTurnHeader(turn: Turn): TurnHeader {
     errorMessage: turn.errorMessage,
     filesTouched: turn.filesTouched,
     tokenUsage: turn.tokenUsage,
+    liveProgress: turn.liveProgress,
     seenByCat: turn.seenByCat,
   };
 }
@@ -148,7 +152,32 @@ export class RunManager {
     private readonly store: RunStore,
     private readonly adapter: ExecutorAdapter,
     private readonly scanner?: CodexSessionScanner,
+    private readonly jobTracker?: JobTracker,
   ) {}
+
+  startJob(params: StartJobParams): TrackedJob {
+    if (!this.jobTracker) throw new Error('Job tracking is not configured.');
+    return this.jobTracker.startJob(params);
+  }
+
+  updateJob(params: UpdateJobParams): TrackedJob {
+    if (!this.jobTracker) throw new Error('Job tracking is not configured.');
+    return this.jobTracker.updateJob(params);
+  }
+
+  finishJob(jobId: string, status: 'completed' | 'failed' | 'stopped', errorMessage?: string): TrackedJob {
+    if (!this.jobTracker) throw new Error('Job tracking is not configured.');
+    return this.jobTracker.finishJob(jobId, status, errorMessage);
+  }
+
+  removeJob(jobId: string): boolean {
+    if (!this.jobTracker) return false;
+    return this.jobTracker.removeJob(jobId);
+  }
+
+  listJobs(conversationId?: string): TrackedJob[] {
+    return this.jobTracker ? this.jobTracker.listJobs(conversationId) : [];
+  }
 
   dispatch(params: DispatchParams): Run {
     const now = new Date().toISOString();
@@ -362,6 +391,7 @@ export class RunManager {
     return {
       runs: summaries,
       activeRun,
+      jobs: this.listJobs(conversationId),
       conversationId,
     };
   }
@@ -387,6 +417,7 @@ export class RunManager {
       newEvents,
       lastSeq: run.lastSeq,
       runs: this.collectAllSummaries(run.conversationId, false),
+      jobs: this.listJobs(run.conversationId),
     };
   }
 
@@ -629,6 +660,10 @@ export class RunManager {
     if (signal.event) {
       if (signal.event.files && signal.event.files.length > 0) {
         mergeFiles(turn.filesTouched, signal.event.files);
+      }
+      if (signal.event.kind === 'command' && signal.event.detail) {
+        const prog = parseProgressFromText(signal.event.detail);
+        if (prog) turn.liveProgress = prog;
       }
       this.appendEvent(run, turn, signal.event);
     }

@@ -11,6 +11,7 @@ import type {
   Turn,
 } from '../../shared/types.js';
 import { detectGitBranch } from '../git-diff.js';
+import { parseProgressFromText } from '../progress-parser.js';
 import { truncateDetail } from './codex-parser.js';
 
 export interface CodexSessionScannerOptions {
@@ -460,6 +461,11 @@ function applyRolloutLine(state: IncrementalState, line: string): void {
               ? item.stdout
               : undefined;
       const failed = typeof exitCode === 'number' && exitCode !== 0;
+      const truncatedOut = truncateDetail(output);
+      const prog = parseProgressFromText(truncatedOut);
+      if (prog) {
+        turn.liveProgress = prog;
+      }
       pushEvent(turn, {
         kind: 'command',
         itemId,
@@ -467,7 +473,7 @@ function applyRolloutLine(state: IncrementalState, line: string): void {
         command,
         exitCode,
         summary: `${firstLine(command || 'command', 110)}${exitCode !== undefined ? ` (exit ${exitCode})` : ''}`,
-        detail: truncateDetail(output),
+        detail: truncatedOut,
       });
       return;
     }

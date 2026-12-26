@@ -26,3 +26,6 @@ You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_r
    - Review Dragon's reported files/outcomes before telling the user the task is complete.
 5. **User Messages from the Side Pane:**
    - Messages prefixed with `[Cat Ride Dragon · "<title>" (<runId>)]` come from the user clicking **Tell Cat** in the side pane. Treat them as steering guidance for that `runId`.
+6. **Live Progress & ETA for Training / Download Tasks:**
+   - Whenever you start or dispatch a model training run, evaluation sweep, dataset download, or long build (whether executed by Codex or by yourself via `run_command`), register a live progress bar using `dragon_ride(action="track_job", title=..., jobKind="training"|"download", logPath=..., total=..., unit=..., conversationId=...)`.
+   - Passing `logPath` lets Cat Ride Dragon auto-tail tqdm, PyTorch/HF/RL step/epoch logs, and curl/wget/HF downloads with real-time percentage, speed, metrics (`loss`/`reward`), and ETA without extra tool calls. For scripted loops without a log file, send updates with `dragon_progress(jobId=..., current=..., total=..., metrics=...)` and finish with `dragon_progress(action="complete"|"fail", jobId=...)`.

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CodexAdapter } from './adapters/codex-adapter.js';
 import { CodexSessionScanner } from './adapters/codex-session-scanner.js';
+import { JobTracker } from './job-tracker.js';
 import { RunManager } from './run-manager.js';
 import { RunStore } from './run-store.js';
 import { createRiderServer } from './tools.js';
@@ -51,9 +52,12 @@ function loadAppHtml(): string {
 const store = new RunStore(dataDir);
 store.loadAll();
 
+const jobTracker = new JobTracker(dataDir);
+jobTracker.loadAll();
+
 const adapter = new CodexAdapter();
 const scanner = new CodexSessionScanner();
-const runManager = new RunManager(store, adapter, scanner);
+const runManager = new RunManager(store, adapter, scanner, jobTracker);
 const server = createRiderServer({ runManager, loadAppHtml });
 
 const transport = new StdioServerTransport();

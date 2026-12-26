@@ -5,6 +5,38 @@ export type RunStatus = 'running' | 'idle' | 'error' | 'stopped';
 export type TurnSender = 'cat' | 'user' | 'external';
 export type TurnStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 export type QueueMode = 'queue' | 'interrupt';
+export type JobKind = 'training' | 'download' | 'build' | 'generic';
+export type JobStatus = 'running' | 'completed' | 'failed' | 'stopped';
+
+export interface ProgressSnapshot {
+  percent?: number;
+  current?: number;
+  total?: number;
+  unit?: string;
+  label?: string;
+  stage?: string;
+  rateText?: string;
+  elapsedSeconds?: number;
+  etaSeconds?: number;
+  metrics?: Record<string, string>;
+  sourceLine?: string;
+  updatedAt: string;
+}
+
+export interface TrackedJob {
+  id: string;
+  runId?: string;
+  conversationId?: string;
+  title: string;
+  kind: JobKind;
+  status: JobStatus;
+  logPath?: string;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+  errorMessage?: string;
+  progress: ProgressSnapshot;
+}
 
 export interface TokenUsage {
   inputTokens?: number;
@@ -58,6 +90,7 @@ export interface Turn {
   errorMessage?: string;
   filesTouched: FileTouch[];
   tokenUsage?: TokenUsage;
+  liveProgress?: ProgressSnapshot;
   events: TraceEvent[];
   seenByCat: boolean;
 }
@@ -119,12 +152,14 @@ export interface TurnHeader {
   errorMessage?: string;
   filesTouched: FileTouch[];
   tokenUsage?: TokenUsage;
+  liveProgress?: ProgressSnapshot;
   seenByCat: boolean;
 }
 
 export interface AppStateSnapshot {
   runs: RunSummary[];
   activeRun: Run | null;
+  jobs: TrackedJob[];
   conversationId?: string;
 }
 
@@ -133,6 +168,7 @@ export interface PollResponse {
   newEvents: TraceEvent[];
   lastSeq: number;
   runs: RunSummary[];
+  jobs: TrackedJob[];
 }
 
 export interface UserInterventionDigest {

@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from '../src/server/adapters/codex-adapter.js';
+import { JobTracker } from '../src/server/job-tracker.js';
 import { RunManager } from '../src/server/run-manager.js';
 import { RunStore } from '../src/server/run-store.js';
 import { createRiderServer, UI_RESOURCE_URI } from '../src/server/tools.js';
@@ -19,11 +20,13 @@ describe('Cat Ride Dragon MCP Server', () => {
     dirs.push(dataDir);
     const store = new RunStore(dataDir);
     store.loadAll();
+    const jobTracker = new JobTracker(dataDir);
+    jobTracker.loadAll();
     const adapter = new CodexAdapter({
       command: process.execPath,
       baseArgs: [MOCK_CODEX],
     });
-    const runManager = new RunManager(store, adapter);
+    const runManager = new RunManager(store, adapter, undefined, jobTracker);
     const server = createRiderServer({
       runManager,
       loadAppHtml: () => '<!doctype html><html><body>Cat Ride Dragon Test UI</body></html>',
@@ -77,6 +80,8 @@ describe('Cat Ride Dragon MCP Server', () => {
       'app_stop_run',
       'app_get_diff',
       'app_create_run',
+      'app_track_job',
+      'app_remove_job',
     ]) {
       const tool = byName.get(appTool);
       expect(tool).toBeDefined();
@@ -137,6 +142,49 @@ describe('Cat Ride Dragon MCP Server', () => {
       name: 'dragon_wait',
       arguments: { runId: createdState.activeRun!.id, timeoutSeconds: 10 },
     });
+  });
+
+  it('tracks training/download progress jobs via dragon_ride(track_job) and dragon_progress', async () => {
+    const { client } = await setupClientServer();
+
+    const started = await client.callTool({
+      name: 'dragon_ride',
+      arguments: {
+        action: 'track_job',
+        title: 'Train RL Policy',
+        jobKind: 'training',
+        total: 1000,
+        unit: 'step',
+        conversationId: 'conv-job',
+      },
+    });
+    expect(started.isError).toBeFalsy();
+    const state1 = started.structuredContent as { jobs: Array<{ id: string; title: string }> };
+    expect(state1.jobs).toHaveLength(1);
+    const jobId = state1.jobs[0]!.id;
+
+    const upd = await client.callTool({
+      name: 'dragon_progress',
+      arguments: {
+        jobId,
+        current: 400,
+        total: 1000,
+        rateText: '12.5 it/s',
+        etaSeconds: 48,
+        metrics: { loss: '0.214' },
+      },
+    });
+    expect(upd.isError).toBeFalsy();
+    const updJob = (upd.structuredContent as { job: { progress: { percent: number; etaSeconds: number } } }).job;
+    expect(updJob.progress.percent).toBe(40);
+    expect(updJob.progress.etaSeconds).toBe(48);
+
+    const removed = await client.callTool({
+      name: 'app_remove_job',
+      arguments: { jobId, conversationId: 'conv-job' },
+    });
+    expect(removed.isError).toBeFalsy();
+    expect((removed.structuredContent as { jobs: unknown[] }).jobs).toHaveLength(0);
   });
 
   it('supports opening with {}, dispatching, waiting, and sending Tell Dragon turns', async () => {
