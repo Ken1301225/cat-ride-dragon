@@ -4,8 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
+import { CodexAdapter } from '../src/server/adapters/codex-adapter.js';
 import { CodexSessionScanner } from '../src/server/adapters/codex-session-scanner.js';
 import { detectGitBranch } from '../src/server/git-diff.js';
+import { RunManager } from '../src/server/run-manager.js';
+import { RunStore } from '../src/server/run-store.js';
 
 describe('Performance optimizations', () => {
   const dirs: string[] = [];
@@ -168,5 +171,81 @@ describe('Performance optimizations', () => {
     expect(run2!.lastSeq).toBeGreaterThan(seq1);
     expect(run2!.turns[0]!.finalReply).toBe('Tailed answer');
     expect(run2!.turns[0]!.events.some((e) => e.kind === 'command' && e.command === 'echo tailed')).toBe(true);
+  });
+
+  it('slims large command details on initial getState, hydrates via getEventDetail, and short-circuits unchanged polls', () => {
+    const sessionsDir = makeDir('crd-slim-sessions-');
+    const dataDir = makeDir('crd-slim-data-');
+    const file = path.join(sessionsDir, '2026/12/25/rollout-heavy.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+
+    const hugeOutput = 'LOG_LINE_0123456789\n'.repeat(400); // ~8 KB
+    fs.writeFileSync(
+      file,
+      [
+        JSON.stringify({
+          timestamp: '2026-12-25T10:00:00.000Z',
+          type: 'session_meta',
+          payload: { session_id: 'heavy-001', cwd: os.tmpdir() },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-25T10:00:01.000Z',
+          type: 'event_msg',
+          payload: { type: 'task_started', turn_id: 't1' },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-25T10:00:01.200Z',
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            item: { type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: 'Run heavy test' }] },
+          },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-25T10:00:02.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            item: {
+              type: 'CommandExecution',
+              id: 'cmd-heavy',
+              command: ['bash', '-lc', 'npm test'],
+              exit_code: 0,
+              aggregated_output: hugeOutput,
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-25T10:00:03.000Z',
+          type: 'event_msg',
+          payload: { type: 'task_complete', turn_id: 't1', last_agent_message: 'All green' },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const store = new RunStore(dataDir);
+    const scanner = new CodexSessionScanner({ sessionsDir, maxSessions: 10 });
+    const manager = new RunManager(store, new CodexAdapter(), scanner);
+
+    const snap = manager.getState(undefined, 'ext-heavy-001', { maxTurns: 12, slimDetails: true });
+    expect(snap.activeRun).not.toBeNull();
+    expect(snap.stateSignature).toBeTruthy();
+
+    const cmdEvt = snap.activeRun!.turns[0]!.events.find((e) => e.kind === 'command');
+    expect(cmdEvt).toBeDefined();
+    expect(cmdEvt!.detail).toBeUndefined();
+    expect(cmdEvt!.hasDetail).toBe(true);
+
+    // Lazy detail fetch returns full stdout on demand
+    const detailRes = manager.getEventDetail('ext-heavy-001', cmdEvt!.seq);
+    expect(detailRes.detail).toContain('LOG_LINE_0123456789');
+
+    // Unchanged poll short-circuits with zero turn/summary cloning
+    const poll = manager.pollRun('ext-heavy-001', snap.activeRun!.lastSeq, snap.stateSignature);
+    expect(poll.unchanged).toBe(true);
+    expect(poll.newEvents).toHaveLength(0);
+    expect(poll.run).toBeUndefined();
+    expect(poll.runs).toBeUndefined();
   });
 });

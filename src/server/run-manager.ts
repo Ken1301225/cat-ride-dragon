@@ -141,6 +141,59 @@ function mergeFiles(target: FileTouch[], incoming: FileTouch[]): void {
   }
 }
 
+const INLINE_DETAIL_LIMIT = 1200;
+const INLINE_REASONING_LIMIT = 2000;
+
+function isDuplicateFinalAgentMessage(evt: TraceEvent, turnFinalReply?: string): boolean {
+  return Boolean(
+    evt.kind === 'agent_message' &&
+      evt.detail &&
+      turnFinalReply &&
+      evt.detail.trim() === turnFinalReply.trim(),
+  );
+}
+
+function slimEvent(evt: TraceEvent): TraceEvent {
+  if (
+    (evt.kind === 'command' || evt.kind === 'file_change' || evt.kind === 'raw') &&
+    evt.detail &&
+    evt.detail.length > INLINE_DETAIL_LIMIT
+  ) {
+    return {
+      ...evt,
+      detail: undefined,
+      hasDetail: true,
+    };
+  }
+  if (evt.kind === 'reasoning' && evt.detail && evt.detail.length > INLINE_REASONING_LIMIT) {
+    return {
+      ...evt,
+      detail: undefined,
+      hasDetail: true,
+    };
+  }
+  return evt;
+}
+
+function buildStateSignature(
+  run: Run | null,
+  summaries: RunSummary[],
+  jobs: TrackedJob[],
+): string {
+  const runPart = run ? `${run.id}:${run.status}:${run.lastSeq}:${run.updatedAt}:${run.turns.length}` : 'none';
+  const sumPart = summaries
+    .map((s) => `${s.id}:${s.status}:${s.updatedAt}:${s.turnCount}`)
+    .join(',');
+  const jobPart = jobs
+    .map((j) => `${j.id}:${j.status}:${j.updatedAt}:${j.progress.percent ?? ''}`)
+    .join(',');
+  return crypto
+    .createHash('sha1')
+    .update(`${runPart}|${sumPart}|${jobPart}`)
+    .digest('hex')
+    .slice(0, 12);
+}
+
 export class RunManager {
   private readonly activeSlots = new Map<string, ActiveSlot>();
   private readonly idleWaiters = new Map<string, Set<() => void>>();
@@ -372,9 +425,15 @@ export class RunManager {
   getState(
     conversationId?: string,
     activeRunId?: string,
-    options?: { forceScan?: boolean; compactForToolResult?: boolean },
+    options?: {
+      forceScan?: boolean;
+      compactForToolResult?: boolean;
+      maxTurns?: number;
+      slimDetails?: boolean;
+    },
   ): AppStateSnapshot {
     const summaries = this.collectAllSummaries(conversationId, options?.forceScan ?? false);
+    const jobs = this.listJobs(conversationId);
 
     let activeRun: Run | null = null;
     if (activeRunId) {
@@ -384,25 +443,62 @@ export class RunManager {
       activeRun = this.findRunAnywhere(summaries[0]!.id) ?? null;
     }
 
-    if (activeRun && options?.compactForToolResult) {
-      activeRun = this.compactRunForToolResult(activeRun);
+    const stateSignature = buildStateSignature(activeRun, summaries, jobs);
+
+    if (activeRun) {
+      const shouldSlim = options?.slimDetails ?? Boolean(options?.compactForToolResult);
+      const maxTurns =
+        options?.maxTurns !== undefined
+          ? options.maxTurns
+          : options?.compactForToolResult
+            ? 12
+            : 0;
+      if (shouldSlim || maxTurns > 0) {
+        activeRun = this.sliceAndSlimRun(activeRun, maxTurns, shouldSlim);
+      }
     }
 
     return {
       runs: summaries,
       activeRun,
-      jobs: this.listJobs(conversationId),
+      jobs,
       conversationId,
+      stateSignature,
     };
   }
 
-  pollRun(runId: string, afterSeq: number): PollResponse {
+  getEventDetail(runId: string, seq: number): { runId: string; seq: number; detail?: string } {
     const run = this.requireRunAnywhere(runId);
+    for (const turn of run.turns) {
+      for (const evt of turn.events) {
+        if (evt.seq === seq) {
+          return { runId: run.id, seq, detail: evt.detail };
+        }
+      }
+    }
+    return { runId: run.id, seq, detail: undefined };
+  }
+
+  pollRun(runId: string, afterSeq: number, knownSignature?: string): PollResponse {
+    const run = this.requireRunAnywhere(runId);
+    const summaries = this.collectAllSummaries(run.conversationId, false);
+    const jobs = this.listJobs(run.conversationId);
+    const stateSignature = buildStateSignature(run, summaries, jobs);
+
+    if (knownSignature && knownSignature === stateSignature && run.lastSeq === afterSeq) {
+      return {
+        unchanged: true,
+        stateSignature,
+        newEvents: [],
+        lastSeq: run.lastSeq,
+      };
+    }
+
     const newEvents: TraceEvent[] = [];
     for (const turn of run.turns) {
       for (const evt of turn.events) {
-        if (evt.seq > afterSeq) {
-          newEvents.push(evt);
+        if (evt.seq > afterSeq && !isDuplicateFinalAgentMessage(evt, turn.finalReply)) {
+          newEvents.push(slimEvent(evt));
         }
       }
     }
@@ -410,14 +506,17 @@ export class RunManager {
 
     const { turns, ...runMeta } = run;
     return {
+      unchanged: false,
+      stateSignature,
       run: {
         ...runMeta,
+        totalTurnCount: turns.length,
         turns: turns.map(toTurnHeader),
       },
       newEvents,
       lastSeq: run.lastSeq,
-      runs: this.collectAllSummaries(run.conversationId, false),
-      jobs: this.listJobs(run.conversationId),
+      runs: summaries,
+      jobs,
     };
   }
 
@@ -449,25 +548,21 @@ export class RunManager {
     };
   }
 
-  private compactRunForToolResult(run: Run): Run {
-    // Keep MCP CallToolResult well below Antigravity's 1 MiB trajectory cap by sending the
-    // newest turns and capping huge command/raw stdout blobs (app_get_state loads full history).
-    const maxTurns = 16;
-    const recentTurns = run.turns.slice(-maxTurns).map((turn) => ({
-      ...turn,
-      events: turn.events.map((evt) => {
-        if ((evt.kind === 'command' || evt.kind === 'raw') && evt.detail && evt.detail.length > 2048) {
-          return {
-            ...evt,
-            detail: `${evt.detail.slice(-2048)}\n[trimmed for quick open — click Refresh or expand in Activity]`,
-          };
-        }
-        return evt;
-      }),
-    }));
+  private sliceAndSlimRun(run: Run, maxTurns: number, slimDetails: boolean): Run {
+    const totalTurnCount = run.turns.length;
+    const sliced = maxTurns > 0 && totalTurnCount > maxTurns ? run.turns.slice(-maxTurns) : run.turns;
+    const mapped = slimDetails
+      ? sliced.map((turn) => ({
+          ...turn,
+          events: turn.events
+            .filter((evt) => !isDuplicateFinalAgentMessage(evt, turn.finalReply))
+            .map(slimEvent),
+        }))
+      : sliced;
     return {
       ...run,
-      turns: recentTurns,
+      totalTurnCount,
+      turns: mapped,
     };
   }
 

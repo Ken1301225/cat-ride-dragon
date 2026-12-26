@@ -31,6 +31,8 @@ interface IncrementalState {
   byteOffset: number;
   partialLine: string;
   mtimeMs: number;
+  cachedSize: number;
+  cachedRun: Run | null;
   sessionId: string;
   cwd: string;
   gitBranch?: string;
@@ -43,7 +45,8 @@ interface IncrementalState {
   currentTurn: Turn | null;
 }
 
-const HEAD_TAIL_BYTES = 32 * 1024;
+const HEAD_BYTES = 128 * 1024;
+const TAIL_BYTES = 32 * 1024;
 const STREAM_CHUNK_BYTES = 256 * 1024;
 
 function defaultSessionsDir(): string {
@@ -139,23 +142,23 @@ function fallbackSessionIdFromFilename(filePath: string): string {
 function readHeadAndTailLines(filePath: string, size: number): { headLines: string[]; tailLines: string[] } {
   const fd = fs.openSync(filePath, 'r');
   try {
-    if (size <= HEAD_TAIL_BYTES * 2) {
+    if (size <= HEAD_BYTES + TAIL_BYTES) {
       const buf = Buffer.alloc(size);
       const bytesRead = fs.readSync(fd, buf, 0, size, 0);
       const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
       return { headLines: lines, tailLines: lines };
     }
 
-    const headBuf = Buffer.alloc(HEAD_TAIL_BYTES);
-    const headRead = fs.readSync(fd, headBuf, 0, HEAD_TAIL_BYTES, 0);
+    const headBuf = Buffer.alloc(HEAD_BYTES);
+    const headRead = fs.readSync(fd, headBuf, 0, HEAD_BYTES, 0);
     const headRaw = headBuf.subarray(0, headRead).toString('utf8');
     const headLines = headRaw.split(/\r?\n/);
     // Drop possibly truncated last line of head window
     headLines.pop();
 
-    const tailBuf = Buffer.alloc(HEAD_TAIL_BYTES);
-    const tailOffset = Math.max(0, size - HEAD_TAIL_BYTES);
-    const tailRead = fs.readSync(fd, tailBuf, 0, HEAD_TAIL_BYTES, tailOffset);
+    const tailBuf = Buffer.alloc(TAIL_BYTES);
+    const tailOffset = Math.max(0, size - TAIL_BYTES);
+    const tailRead = fs.readSync(fd, tailBuf, 0, TAIL_BYTES, tailOffset);
     const tailRaw = tailBuf.subarray(0, tailRead).toString('utf8');
     const tailLines = tailRaw.split(/\r?\n/);
     // Drop possibly truncated first line of tail window
@@ -165,6 +168,23 @@ function readHeadAndTailLines(filePath: string, size: number): { headLines: stri
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function extractSessionMetaFast(line: string): { sessionId?: string; cwd?: string; timestamp?: string } {
+  const sid =
+    line.match(/"session_id"\s*:\s*"([^"]+)"/)?.[1] ??
+    line.match(/"payload"\s*:\s*\{[^{]*"id"\s*:\s*"([^"]+)"/)?.[1];
+  const cwd = line.match(/"cwd"\s*:\s*"((?:[^"\\]|\\.)+)"/)?.[1];
+  const ts = line.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1];
+  let unescapedCwd = cwd;
+  if (cwd && cwd.includes('\\')) {
+    try {
+      unescapedCwd = JSON.parse(`"${cwd}"`) as string;
+    } catch {
+      unescapedCwd = cwd;
+    }
+  }
+  return { sessionId: sid, cwd: unescapedCwd, timestamp: ts };
 }
 
 function parseSummaryFast(
@@ -193,6 +213,24 @@ function parseSummaryFast(
   for (const line of headLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    // Fast regex path for huge session_meta blobs (often 40-100KB of system instructions)
+    if (trimmed.includes('"session_meta"') && trimmed.length > 4096) {
+      const meta = extractSessionMetaFast(trimmed);
+      if (meta.sessionId) sessionId = meta.sessionId;
+      if (meta.cwd) cwd = meta.cwd;
+      if (meta.timestamp) createdAt = meta.timestamp;
+      continue;
+    }
+    // Fast pre-filter skips JSON.parse on irrelevant command/reasoning payload lines.
+    if (
+      !trimmed.includes('"session_meta"') &&
+      !trimmed.includes('"turn_context"') &&
+      !trimmed.includes('"thread_settings_applied"') &&
+      !trimmed.includes('"task_started"') &&
+      !trimmed.includes('"UserMessage"')
+    ) {
+      continue;
+    }
     let obj: Record<string, unknown>;
     try {
       obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -247,6 +285,16 @@ function parseSummaryFast(
   for (const line of tailLines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    const isLifecycleLine =
+      trimmed.includes('"task_started"') ||
+      trimmed.includes('"task_complete"') ||
+      trimmed.includes('"turn_aborted"');
+    if (!isLifecycleLine) {
+      // Cheap timestamp extraction without full JSON.parse when not a lifecycle line.
+      const tsMatch = trimmed.match(/"timestamp"\s*:\s*"([^"]+)"/);
+      if (tsMatch?.[1]) updatedAt = tsMatch[1];
+      continue;
+    }
     let obj: Record<string, unknown>;
     try {
       obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -313,6 +361,8 @@ function createInitialState(filePath: string, stat: fs.Stats): IncrementalState 
     byteOffset: 0,
     partialLine: '',
     mtimeMs: stat.mtimeMs,
+    cachedSize: -1,
+    cachedRun: null,
     sessionId: '',
     cwd: process.cwd(),
     sandbox: 'workspace-write',
@@ -327,6 +377,25 @@ function createInitialState(filePath: string, stat: fs.Stats): IncrementalState 
 function applyRolloutLine(state: IncrementalState, line: string): void {
   const trimmed = line.trim();
   if (!trimmed) return;
+  // Skip irrelevant high-volume rollout line types (response_item, world_state, token_usage_record)
+  // before invoking JSON.parse — cuts full-session parse CPU by ~45-70%.
+  if (
+    !trimmed.includes('"event_msg"') &&
+    !trimmed.includes('"session_meta"') &&
+    !trimmed.includes('"turn_context"')
+  ) {
+    return;
+  }
+  if (trimmed.includes('"session_meta"') && trimmed.length > 4096) {
+    const meta = extractSessionMetaFast(trimmed);
+    if (meta.sessionId) state.sessionId = meta.sessionId;
+    if (meta.cwd) {
+      state.cwd = meta.cwd;
+      state.gitBranch = detectGitBranch(state.cwd);
+    }
+    if (meta.timestamp) state.createdAt = meta.timestamp;
+    return;
+  }
   let obj: Record<string, unknown>;
   try {
     obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -741,7 +810,9 @@ export class CodexSessionScanner {
         } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
           try {
             const stat = fs.statSync(full);
-            candidates.push({ filePath: full, stat });
+            if (stat.size > 0) {
+              candidates.push({ filePath: full, stat });
+            }
           } catch {
             // Skip vanished temp files.
           }
@@ -790,6 +861,16 @@ export class CodexSessionScanner {
     }
 
     let state = this.incrementalCache.get(filePath);
+    if (
+      state &&
+      state.cachedRun &&
+      state.cachedSize === stat.size &&
+      state.mtimeMs === stat.mtimeMs &&
+      state.cachedRun.status !== 'running'
+    ) {
+      return state.cachedRun;
+    }
+
     if (!state || stat.size < state.byteOffset) {
       state = createInitialState(filePath, stat);
       this.incrementalCache.set(filePath, state);
@@ -797,6 +878,8 @@ export class CodexSessionScanner {
 
     advanceIncrementalState(state, stat);
     const run = materializeRun(state, this.activeWindowMs);
+    state.cachedSize = stat.size;
+    state.cachedRun = run;
     if (run) {
       this.idToFile.set(run.id, filePath);
     }

@@ -62,3 +62,8 @@ const server = createRiderServer({ runManager, loadAppHtml });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
+
+// Pre-warm app.html in RAM right after MCP connect so the first resources/read has zero disk I/O.
+setImmediate(() => {
+  loadAppHtml();
+});

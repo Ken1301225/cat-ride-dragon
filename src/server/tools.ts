@@ -266,8 +266,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
         }
 
         const state = runManager.getState(args.conversationId, args.runId, {
-          forceScan: true,
+          forceScan: false,
           compactForToolResult: true,
+          maxTurns: 12,
+          slimDetails: true,
         });
         const text = state.activeRun
           ? `Cat Ride Dragon opened (${state.runs.length} runs; active: "${state.activeRun.title}" [${state.activeRun.status}]).`
@@ -515,11 +517,13 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
     'app_get_state',
     {
       title: 'Get Side Pane State',
-      description: 'App-only tool to fetch full state snapshot for the Cat Ride Dragon side pane.',
+      description: 'App-only tool to fetch slimmed/windowed state snapshot for the Cat Ride Dragon side pane.',
       inputSchema: {
         conversationId: z.string().optional(),
         activeRunId: z.string().optional(),
         forceScan: z.boolean().optional(),
+        maxTurns: z.number().int().min(0).optional(),
+        slimDetails: z.boolean().optional(),
       },
       _meta: {
         ui: {
@@ -531,10 +535,40 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
       try {
         const state = runManager.getState(args.conversationId, args.activeRunId, {
           forceScan: args.forceScan ?? false,
+          maxTurns: args.maxTurns ?? 12,
+          slimDetails: args.slimDetails ?? true,
         });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return errorResult(formatError(err));
+      }
+    },
+  );
+
+  server.registerTool(
+    'app_get_event_detail',
+    {
+      title: 'Get Trace Event Detail',
+      description: 'App-only tool to lazily fetch full command output or file diff when a step is expanded.',
+      inputSchema: {
+        runId: z.string(),
+        seq: z.number().int().min(1),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const result = runManager.getEventDetail(args.runId, args.seq);
+        return {
+          content: [{ type: 'text' as const, text: 'ok' }],
+          structuredContent: result as unknown as Record<string, unknown>,
         };
       } catch (err) {
         return errorResult(formatError(err));
@@ -550,6 +584,7 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
       inputSchema: {
         runId: z.string(),
         afterSeq: z.number().int().min(0),
+        knownSignature: z.string().optional(),
       },
       _meta: {
         ui: {
@@ -559,7 +594,7 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
     },
     async (args) => {
       try {
-        const poll = runManager.pollRun(args.runId, args.afterSeq);
+        const poll = runManager.pollRun(args.runId, args.afterSeq, args.knownSignature);
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: poll as unknown as Record<string, unknown>,
@@ -594,7 +629,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
           prompt: args.prompt.trim(),
           mode: (args.mode ?? 'queue') as QueueMode,
         });
-        const state = runManager.getState(run.conversationId, run.id);
+        const state = runManager.getState(run.conversationId, run.id, {
+          maxTurns: 12,
+          slimDetails: true,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,
@@ -622,7 +660,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
     async (args) => {
       try {
         const run = runManager.stop(args.runId, true);
-        const state = runManager.getState(run.conversationId, run.id);
+        const state = runManager.getState(run.conversationId, run.id, {
+          maxTurns: 12,
+          slimDetails: true,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,
@@ -689,7 +730,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
           sandbox: args.sandbox as SandboxMode | undefined,
           worktree: args.worktree,
         });
-        const state = runManager.getState(args.conversationId ?? run.conversationId, run.id);
+        const state = runManager.getState(args.conversationId ?? run.conversationId, run.id, {
+          maxTurns: 12,
+          slimDetails: true,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,
@@ -731,7 +775,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
           conversationId: args.conversationId,
           runId: args.runId,
         });
-        const state = runManager.getState(args.conversationId, args.runId);
+        const state = runManager.getState(args.conversationId, args.runId, {
+          maxTurns: 12,
+          slimDetails: true,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,
@@ -761,7 +808,10 @@ export function createRiderServer({ runManager, loadAppHtml }: RiderServerOption
     async (args) => {
       try {
         runManager.removeJob(args.jobId);
-        const state = runManager.getState(args.conversationId, args.activeRunId);
+        const state = runManager.getState(args.conversationId, args.activeRunId, {
+          maxTurns: 12,
+          slimDetails: true,
+        });
         return {
           content: [{ type: 'text' as const, text: 'ok' }],
           structuredContent: state as unknown as Record<string, unknown>,

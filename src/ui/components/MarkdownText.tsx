@@ -460,12 +460,25 @@ function renderBlockTokens(
   return out;
 }
 
+const mdLexCache = new Map<string, Token[]>();
+const MD_LEX_CACHE_MAX = 250;
+
+function lexMarkdownCached(text: string): Token[] {
+  const cached = mdLexCache.get(text);
+  if (cached !== undefined) return cached;
+  const normalized = text.replace(/\r\n/g, '\n');
+  const tokens = mdParser.lexer(normalized);
+  if (mdLexCache.size >= MD_LEX_CACHE_MAX) {
+    const oldest = mdLexCache.keys().next().value;
+    if (oldest !== undefined) mdLexCache.delete(oldest);
+  }
+  mdLexCache.set(text, tokens);
+  return tokens;
+}
+
 export const MarkdownText: React.FC<MarkdownTextProps> = React.memo(
   ({ text, className, onOpenLink, onCopyCode }) => {
-    const tokens = useMemo(() => {
-      const normalized = text.replace(/\r\n/g, '\n');
-      return mdParser.lexer(normalized);
-    }, [text]);
+    const tokens = useMemo(() => lexMarkdownCached(text), [text]);
 
     return (
       <div className={`crd-md ${className ?? ''}`}>

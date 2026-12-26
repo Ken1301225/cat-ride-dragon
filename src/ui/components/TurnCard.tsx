@@ -38,6 +38,7 @@ interface TurnCardProps {
   onOpenFile: (file: FileTouch) => void;
   onOpenLink: (url: string) => void;
   onCopyText: (text: string, label: string) => void;
+  onLoadEventDetail?: (seq: number) => void;
 }
 
 function formatDuration(ms: number): string {
@@ -174,6 +175,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
     onOpenFile,
     onOpenLink,
     onCopyText,
+    onLoadEventDetail,
   }) => {
     const [promptMode, setPromptMode] = useState<MessageFoldMode>(() =>
       isLongMessage(turn.prompt) ? 'clamped' : 'expanded',
@@ -243,8 +245,21 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
       return parts.join(', ');
     }, [execItems, turn.filesTouched.length, durationText]);
 
-    const toggleOutput = (seq: number) => {
-      setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
+    useEffect(() => {
+      if (!thinkingExpanded || !onLoadEventDetail) return;
+      for (const evt of thinkingItems) {
+        if (evt.hasDetail && !evt.detail) {
+          onLoadEventDetail(evt.seq);
+        }
+      }
+    }, [thinkingExpanded, thinkingItems, onLoadEventDetail]);
+
+    const toggleOutput = (evt: TraceEvent) => {
+      const willOpen = !expandedOutputs[evt.seq];
+      setExpandedOutputs((prev) => ({ ...prev, [evt.seq]: willOpen }));
+      if (willOpen && evt.hasDetail && !evt.detail && onLoadEventDetail) {
+        onLoadEventDetail(evt.seq);
+      }
     };
 
     const senderLabel =
@@ -461,7 +476,9 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                           execItems.map((evt) => {
                             const isCmd = evt.kind === 'command';
                             const isFile = evt.kind === 'file_change';
-                            const hasDetail = Boolean(evt.detail && evt.detail.trim().length > 0);
+                            const hasDetail = Boolean(
+                              (evt.detail && evt.detail.trim().length > 0) || evt.hasDetail,
+                            );
                             const isOpen = Boolean(expandedOutputs[evt.seq]);
 
                             if (isFile) {
@@ -486,7 +503,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                                         <button
                                           type="button"
                                           className="diff-hint-btn"
-                                          onClick={() => toggleOutput(evt.seq)}
+                                          onClick={() => toggleOutput(evt)}
                                         >
                                           {isOpen ? 'Hide diff ▴' : 'View diff ▾'}
                                         </button>
@@ -494,7 +511,11 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                                     </div>
                                     {isOpen && hasDetail && (
                                       <div className="step-detail-panel">
-                                        <DiffView diff={evt.detail!} />
+                                        {evt.detail ? (
+                                          <DiffView diff={evt.detail} />
+                                        ) : (
+                                          <div className="step-wait">Loading diff…</div>
+                                        )}
                                       </div>
                                     )}
                                   </div>
@@ -524,7 +545,7 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                                     <button
                                       type="button"
                                       className="step-summary-row step-summary-btn"
-                                      onClick={() => hasDetail && toggleOutput(evt.seq)}
+                                      onClick={() => hasDetail && toggleOutput(evt)}
                                     >
                                       <span className="step-icon mono">$</span>
                                       <span className="cmd-preview">{cmdText}</span>
@@ -540,17 +561,23 @@ export const TurnCard: React.FC<TurnCardProps> = React.memo(
                                     )}
                                     {isOpen && hasDetail && (
                                       <div className="step-detail-panel">
-                                        <div className="step-detail-actions">
-                                          <button
-                                            type="button"
-                                            className="crd-copy-mini"
-                                            onClick={() => onCopyText(evt.detail!, 'Command output')}
-                                          >
-                                            <CopyIcon />
-                                            <span>Copy output</span>
-                                          </button>
-                                        </div>
-                                        <pre className="step-out">{evt.detail}</pre>
+                                        {evt.detail ? (
+                                          <>
+                                            <div className="step-detail-actions">
+                                              <button
+                                                type="button"
+                                                className="crd-copy-mini"
+                                                onClick={() => onCopyText(evt.detail!, 'Command output')}
+                                              >
+                                                <CopyIcon />
+                                                <span>Copy output</span>
+                                              </button>
+                                            </div>
+                                            <pre className="step-out">{evt.detail}</pre>
+                                          </>
+                                        ) : (
+                                          <div className="step-wait">Loading output…</div>
+                                        )}
                                       </div>
                                     )}
                                   </div>

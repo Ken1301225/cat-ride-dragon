@@ -1461,6 +1461,52 @@ body,
   display: flex;
   flex-direction: column;
   gap: 16px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+.crd-skeleton-feed {
+  gap: 14px;
+}
+
+.crd-skeleton {
+  border-radius: 14px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-warm) 25%,
+    var(--surface-subtle) 50%,
+    var(--surface-warm) 75%
+  );
+  background-size: 200% 100%;
+  animation: crd-shimmer 1.3s ease-in-out infinite;
+}
+
+.crd-skeleton-bubble {
+  width: 68%;
+  height: 54px;
+  margin-left: auto;
+  border-radius: 16px 5px 16px 16px;
+}
+
+.crd-skeleton-pill {
+  width: 52%;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.crd-skeleton-card {
+  width: 92%;
+  height: 112px;
+  border-radius: 16px;
+}
+
+@keyframes crd-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 .msg-row {

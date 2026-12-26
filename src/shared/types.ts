@@ -72,6 +72,8 @@ export interface TraceEvent {
   status?: 'in_progress' | 'completed' | 'failed';
   summary: string;
   detail?: string;
+  /** True when a large detail payload was omitted for fast initial transfer and can be fetched lazily. */
+  hasDetail?: boolean;
   command?: string;
   exitCode?: number;
   files?: FileTouch[];
@@ -113,6 +115,7 @@ export interface Run {
   createdAt: string;
   updatedAt: string;
   lastSeq: number;
+  totalTurnCount?: number;
   turns: Turn[];
 }
 
@@ -161,14 +164,17 @@ export interface AppStateSnapshot {
   activeRun: Run | null;
   jobs: TrackedJob[];
   conversationId?: string;
+  stateSignature?: string;
 }
 
 export interface PollResponse {
-  run: Omit<Run, 'turns'> & { turns: TurnHeader[] };
+  unchanged?: boolean;
+  stateSignature?: string;
+  run?: Omit<Run, 'turns'> & { turns: TurnHeader[] };
   newEvents: TraceEvent[];
   lastSeq: number;
-  runs: RunSummary[];
-  jobs: TrackedJob[];
+  runs?: RunSummary[];
+  jobs?: TrackedJob[];
 }
 
 export interface UserInterventionDigest {

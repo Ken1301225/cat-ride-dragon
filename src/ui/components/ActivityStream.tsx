@@ -7,6 +7,7 @@ interface ActivityStreamProps {
   run: Run;
   onOpenLink: (url: string) => void;
   onCopyText: (text: string, label: string) => void;
+  onLoadEventDetail?: (seq: number) => void;
 }
 
 interface FlatActivityRow {
@@ -22,7 +23,12 @@ function formatTime(iso: string): string {
   }
 }
 
-export const ActivityStream: React.FC<ActivityStreamProps> = ({ run, onOpenLink, onCopyText }) => {
+export const ActivityStream: React.FC<ActivityStreamProps> = ({
+  run,
+  onOpenLink,
+  onCopyText,
+  onLoadEventDetail,
+}) => {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [kindFilter, setKindFilter] = useState<'all' | 'command' | 'reasoning' | 'file_change'>('all');
 
@@ -77,7 +83,7 @@ export const ActivityStream: React.FC<ActivityStreamProps> = ({ run, onOpenLink,
           {rows.map(({ turnIndex, event: evt }) => {
             const isCmd = evt.kind === 'command';
             const isFile = evt.kind === 'file_change';
-            const hasDetail = Boolean(evt.detail && evt.detail.trim());
+            const hasDetail = Boolean((evt.detail && evt.detail.trim()) || evt.hasDetail);
             const isOpen = Boolean(expanded[evt.seq]);
 
             return (
@@ -136,11 +142,17 @@ export const ActivityStream: React.FC<ActivityStreamProps> = ({ run, onOpenLink,
                       <button
                         type="button"
                         className="crd-output-btn"
-                        onClick={() => setExpanded((p) => ({ ...p, [evt.seq]: !p[evt.seq] }))}
+                        onClick={() => {
+                          const willOpen = !isOpen;
+                          setExpanded((p) => ({ ...p, [evt.seq]: willOpen }));
+                          if (willOpen && evt.hasDetail && !evt.detail && onLoadEventDetail) {
+                            onLoadEventDetail(evt.seq);
+                          }
+                        }}
                       >
                         {isOpen ? '▾ Hide output' : '▸ View output'}
                       </button>
-                      {isOpen && (
+                      {isOpen && evt.detail && (
                         <button
                           type="button"
                           className="crd-copy-mini"
@@ -152,8 +164,10 @@ export const ActivityStream: React.FC<ActivityStreamProps> = ({ run, onOpenLink,
                       )}
                     </div>
                     {isOpen &&
-                      (isFile ? (
-                        <DiffView diff={evt.detail!} />
+                      (!evt.detail ? (
+                        <div className="step-wait">Loading output…</div>
+                      ) : isFile ? (
+                        <DiffView diff={evt.detail} />
                       ) : (
                         <pre className="crd-pre">{evt.detail}</pre>
                       ))}

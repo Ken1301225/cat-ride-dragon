@@ -214,7 +214,7 @@ describe('RunManager', () => {
       'utf8',
     );
     const poll = manager.pollRun('ext-mock-session-bg1', initialSeq);
-    expect(poll.run.status).toBe('idle');
+    expect(poll.run?.status).toBe('idle');
     expect(poll.newEvents.length).toBeGreaterThan(0);
 
     // Tell Dragon on the external run adopts it and resumes mock-session-bg1 without duplicating runs

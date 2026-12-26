@@ -1,10 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  App as McpApp,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
-import { z } from 'zod';
 import type {
   AppStateSnapshot,
   FileTouch,
@@ -17,7 +11,9 @@ import type {
   SandboxMode,
   TraceEvent,
   TrackedJob,
+  Turn,
 } from '../shared/types.js';
+import { riderBridge, type ThemeMode } from './bridge.js';
 import { ActivityStream } from './components/ActivityStream.js';
 import { Composer } from './components/Composer.js';
 import { DiffReview } from './components/DiffReview.js';
@@ -46,34 +42,76 @@ import {
 } from './components/TurnCard.js';
 
 type WorkspaceTab = 'dialogue' | 'activity' | 'review';
-type ThemeMode = 'light' | 'dark';
 
-const TogglePaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 const VISIBLE_TURNS_STEP = 12;
 
-function mergePollIntoRun(prev: Run | null, poll: PollResponse): Run {
-  const existingEventsByTurn = new Map<string, TraceEvent[]>();
-  if (prev && prev.id === poll.run.id) {
+function mergePollIntoRun(prev: Run | null, poll: PollResponse): Run | null {
+  if (!poll.run) return prev;
+  const incomingRun = poll.run;
+
+  const prevTurnById = new Map<string, Turn>();
+  if (prev && prev.id === incomingRun.id) {
     for (const turn of prev.turns) {
-      existingEventsByTurn.set(turn.id, [...turn.events]);
+      prevTurnById.set(turn.id, turn);
     }
   }
 
+  const newEventsByTurn = new Map<string, TraceEvent[]>();
   for (const evt of poll.newEvents) {
-    const list = existingEventsByTurn.get(evt.turnId) ?? [];
-    if (!list.some((existing) => existing.seq === evt.seq)) {
-      list.push(evt);
+    const list = newEventsByTurn.get(evt.turnId) ?? [];
+    list.push(evt);
+    newEventsByTurn.set(evt.turnId, list);
+  }
+
+  let anyTurnChanged = !prev || prev.id !== incomingRun.id || prev.turns.length !== incomingRun.turns.length;
+
+  const mergedTurns = incomingRun.turns.map((header) => {
+    const prevTurn = prevTurnById.get(header.id);
+    const added = newEventsByTurn.get(header.id);
+
+    if (
+      prevTurn &&
+      (!added || added.length === 0) &&
+      prevTurn.status === header.status &&
+      prevTurn.finalReply === header.finalReply &&
+      prevTurn.errorMessage === header.errorMessage &&
+      prevTurn.endedAt === header.endedAt &&
+      prevTurn.prompt === header.prompt &&
+      prevTurn.filesTouched.length === header.filesTouched.length &&
+      prevTurn.tokenUsage?.outputTokens === header.tokenUsage?.outputTokens &&
+      prevTurn.liveProgress?.updatedAt === header.liveProgress?.updatedAt
+    ) {
+      // Preserve exact referential identity so React.memo(TurnCard) skips re-rendering unchanged turns.
+      return prevTurn;
     }
-    existingEventsByTurn.set(evt.turnId, list);
+
+    anyTurnChanged = true;
+    const baseEvents = prevTurn ? [...prevTurn.events] : [];
+    if (added && added.length > 0) {
+      for (const evt of added) {
+        if (!baseEvents.some((existing) => existing.seq === evt.seq)) {
+          baseEvents.push(evt);
+        }
+      }
+      baseEvents.sort((a, b) => a.seq - b.seq);
+    }
+
+    return { ...header, events: baseEvents };
+  });
+
+  if (
+    prev &&
+    !anyTurnChanged &&
+    prev.status === incomingRun.status &&
+    prev.lastSeq === incomingRun.lastSeq &&
+    prev.updatedAt === incomingRun.updatedAt
+  ) {
+    return prev;
   }
 
   return {
-    ...poll.run,
-    turns: poll.run.turns.map((header) => {
-      const events = existingEventsByTurn.get(header.id) ?? [];
-      events.sort((a, b) => a.seq - b.seq);
-      return { ...header, events };
-    }),
+    ...incomingRun,
+    turns: mergedTurns,
   };
 }
 
@@ -88,24 +126,24 @@ function projectNameFromCwd(cwd: string): string {
 }
 
 export const App: React.FC = () => {
-  const appRef = useRef<McpApp | null>(null);
+  const initialBridge = riderBridge.getState();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = useRef(true);
-  const activeRunIdRef = useRef<string | null>(null);
-  const lastSeqRef = useRef<number>(0);
-  const conversationIdRef = useRef<string | undefined>(undefined);
-  const hydratedRef = useRef(false);
+  const activeRunIdRef = useRef<string | null>(initialBridge.snapshot?.activeRun?.id ?? null);
+  const lastSeqRef = useRef<number>(initialBridge.snapshot?.activeRun?.lastSeq ?? 0);
+  const stateSignatureRef = useRef<string | undefined>(initialBridge.snapshot?.stateSignature);
+  const conversationIdRef = useRef<string | undefined>(initialBridge.snapshot?.conversationId);
   const pickerRef = useRef<HTMLDetailsElement | null>(null);
 
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(initialBridge.theme);
   const [sidebarHidden, setSidebarHidden] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [canTellCat, setCanTellCat] = useState(false);
-  const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [jobs, setJobs] = useState<TrackedJob[]>([]);
-  const [activeRun, setActiveRun] = useState<Run | null>(null);
+  const [connected, setConnected] = useState(initialBridge.connected);
+  const [hydrated, setHydrated] = useState(initialBridge.hydrated);
+  const [canTellCat, setCanTellCat] = useState(initialBridge.canTellCat);
+  const [runs, setRuns] = useState<RunSummary[]>(initialBridge.snapshot?.runs ?? []);
+  const [jobs, setJobs] = useState<TrackedJob[]>(initialBridge.snapshot?.jobs ?? []);
+  const [activeRun, setActiveRun] = useState<Run | null>(initialBridge.snapshot?.activeRun ?? null);
   const [visibleTurnCount, setVisibleTurnCount] = useState(VISIBLE_TURNS_STEP);
-  const [fullHistoryLoaded, setFullHistoryLoaded] = useState(false);
 
   const [tab, setTab] = useState<WorkspaceTab>('dialogue');
   const [expandThinking, setExpandThinking] = useState(false);
@@ -155,10 +193,11 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const applySnapshot = useCallback((snap: AppStateSnapshot | undefined, isFull = false) => {
+  const applySnapshot = useCallback((snap: AppStateSnapshot | undefined) => {
     if (!snap) return;
-    hydratedRef.current = true;
+    setHydrated(true);
     if (snap.conversationId) conversationIdRef.current = snap.conversationId;
+    if (snap.stateSignature) stateSignatureRef.current = snap.stateSignature;
     if (Array.isArray(snap.runs)) setRuns(snap.runs);
     if (Array.isArray(snap.jobs)) setJobs(snap.jobs);
     if (snap.activeRun) {
@@ -168,25 +207,19 @@ export const App: React.FC = () => {
       setActiveRun(snap.activeRun);
       if (switched) {
         setVisibleTurnCount(VISIBLE_TURNS_STEP);
-        setFullHistoryLoaded(isFull);
-      } else if (isFull) {
-        setFullHistoryLoaded(true);
       }
     } else if (snap.activeRun === null) {
       activeRunIdRef.current = null;
       lastSeqRef.current = 0;
       setActiveRun(null);
       setVisibleTurnCount(VISIBLE_TURNS_STEP);
-      setFullHistoryLoaded(true);
     }
   }, []);
 
   const loadDiff = useCallback(async (runId: string) => {
-    const app = appRef.current;
-    if (!app) return;
     setDiffLoading(true);
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_get_diff',
         arguments: { runId },
       });
@@ -200,63 +233,17 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Connect to Antigravity host via @modelcontextprotocol/ext-apps
+  // Subscribe to early-connect bridge singleton (MCP handshake already started before React mounted)
   useEffect(() => {
-    const app = new McpApp({ name: 'Cat Ride Dragon', version: '1.0.0' }, {});
-    appRef.current = app;
-
-    app.ontoolresult = (result) => {
-      const sc = result.structuredContent as AppStateSnapshot | undefined;
-      if (sc && ('runs' in sc || 'activeRun' in sc || 'jobs' in sc)) {
-        applySnapshot(sc);
-      }
+    const sync = (s = riderBridge.getState()) => {
+      setConnected(s.connected);
+      setCanTellCat(s.canTellCat);
+      setTheme(s.theme);
+      if (s.hydrated) setHydrated(true);
+      if (s.snapshot) applySnapshot(s.snapshot);
     };
-
-    app.onhostcontextchanged = (ctx) => {
-      if (ctx.theme) {
-        applyDocumentTheme(ctx.theme);
-        setTheme(ctx.theme === 'dark' ? 'dark' : 'light');
-      }
-      if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-    };
-
-    let cancelled = false;
-    void app
-      .connect()
-      .then(async () => {
-        if (cancelled) return;
-        const ctx = app.getHostContext();
-        if (ctx?.theme) {
-          applyDocumentTheme(ctx.theme);
-          setTheme(ctx.theme === 'dark' ? 'dark' : 'light');
-        }
-        if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-
-        const caps = app.getHostCapabilities();
-        setCanTellCat(Boolean(caps?.message));
-        setConnected(true);
-
-        if (!hydratedRef.current) {
-          try {
-            const res = await app.callServerTool({
-              name: 'app_get_state',
-              arguments: { conversationId: conversationIdRef.current },
-            });
-            if (!cancelled && res.structuredContent) {
-              applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
-            }
-          } catch {
-            // Polling will retry.
-          }
-        }
-      })
-      .catch(() => {
-        // Standalone preview outside MCP host.
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    sync();
+    return riderBridge.subscribe(sync);
   }, [applySnapshot]);
 
   // Auto-load diff when switching to Review tab or active pod changes
@@ -275,58 +262,85 @@ export const App: React.FC = () => {
     return () => clearInterval(id);
   }, [activeRun?.status, hasRunningJobs]);
 
-  // Incremental polling loop
+  // Visibility-aware incremental polling loop with zero-rerender unchanged fast path
   useEffect(() => {
     if (!connected) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    const isFast = () => activeRun?.status === 'running' || hasRunningJobs;
+
+    const schedule = (delayMs?: number) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void tick(), delayMs ?? (isFast() ? 650 : 4000));
+    };
+
     const tick = async () => {
-      const app = appRef.current;
-      if (!app || cancelled) return;
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        schedule(4000);
+        return;
+      }
 
       const currentRunId = activeRunIdRef.current;
       try {
         if (currentRunId) {
-          const res = await app.callServerTool({
+          const res = await riderBridge.app.callServerTool({
             name: 'app_poll_run',
-            arguments: { runId: currentRunId, afterSeq: lastSeqRef.current },
+            arguments: {
+              runId: currentRunId,
+              afterSeq: lastSeqRef.current,
+              knownSignature: stateSignatureRef.current,
+            },
           });
           if (!cancelled && res.structuredContent) {
             const poll = res.structuredContent as unknown as PollResponse;
-            if (poll.run) {
+            if (poll.stateSignature) stateSignatureRef.current = poll.stateSignature;
+            if (!poll.unchanged && poll.run) {
               lastSeqRef.current = poll.lastSeq;
-              setRuns(poll.runs);
+              if (Array.isArray(poll.runs)) setRuns(poll.runs);
               if (Array.isArray(poll.jobs)) setJobs(poll.jobs);
               setActiveRun((prev) => mergePollIntoRun(prev, poll));
             }
           }
         } else {
-          const res = await app.callServerTool({
+          const res = await riderBridge.app.callServerTool({
             name: 'app_get_state',
-            arguments: { conversationId: conversationIdRef.current },
+            arguments: {
+              conversationId: conversationIdRef.current,
+              maxTurns: 12,
+              slimDetails: true,
+            },
           });
           if (!cancelled && res.structuredContent) {
-            applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+            const snap = res.structuredContent as unknown as AppStateSnapshot;
+            if (!snap.stateSignature || snap.stateSignature !== stateSignatureRef.current) {
+              applySnapshot(snap);
+            }
           }
         }
       } catch {
         // Keep polling resilient across transient host reconnects.
       }
 
-      if (!cancelled) {
-        const fast = activeRun?.status === 'running' || hasRunningJobs;
-        timer = setTimeout(() => void tick(), fast ? 500 : 2200);
-      }
+      schedule();
     };
 
-    const fast = activeRun?.status === 'running' || hasRunningJobs;
-    timer = setTimeout(() => void tick(), fast ? 500 : 2200);
+    const onVisibility = () => {
+      if (!document.hidden && !cancelled) {
+        schedule(120);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    schedule();
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (timer) clearTimeout(timer);
     };
-  }, [connected, activeRun?.status, activeRun?.id, hasRunningJobs, applySnapshot]);
+  }, [connected, activeRun?.status, hasRunningJobs, applySnapshot]);
 
   // Auto-scroll timeline when autoFollow + pinned to bottom
   useEffect(() => {
@@ -357,20 +371,20 @@ export const App: React.FC = () => {
   };
 
   const handleRefresh = async () => {
-    const app = appRef.current;
-    if (!app) return;
     setRefreshing(true);
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_get_state',
         arguments: {
           conversationId: conversationIdRef.current,
           activeRunId: activeRunIdRef.current ?? undefined,
           forceScan: true,
+          maxTurns: visibleTurnCount,
+          slimDetails: true,
         },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
       }
       if (tab === 'review' && activeRunIdRef.current) {
         await loadDiff(activeRunIdRef.current);
@@ -385,15 +399,18 @@ export const App: React.FC = () => {
 
   const handleSelectRun = async (runId: string) => {
     if (pickerRef.current) pickerRef.current.open = false;
-    const app = appRef.current;
-    if (!app) return;
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_get_state',
-        arguments: { conversationId: conversationIdRef.current, activeRunId: runId },
+        arguments: {
+          conversationId: conversationIdRef.current,
+          activeRunId: runId,
+          maxTurns: VISIBLE_TURNS_STEP,
+          slimDetails: true,
+        },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
         setDiffData(null);
         pinnedToBottomRef.current = true;
       }
@@ -403,21 +420,60 @@ export const App: React.FC = () => {
   };
 
   const handleLoadEarlierTurns = async () => {
-    if (!fullHistoryLoaded && activeRun?.id && appRef.current) {
+    const nextMax = visibleTurnCount + VISIBLE_TURNS_STEP;
+    setVisibleTurnCount(nextMax);
+    if (activeRun?.id) {
       try {
-        const res = await appRef.current.callServerTool({
+        const res = await riderBridge.app.callServerTool({
           name: 'app_get_state',
-          arguments: { conversationId: conversationIdRef.current, activeRunId: activeRun.id },
+          arguments: {
+            conversationId: conversationIdRef.current,
+            activeRunId: activeRun.id,
+            maxTurns: nextMax,
+            slimDetails: true,
+          },
         });
         if (res.structuredContent) {
-          applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+          applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
         }
       } catch {
-        // Reveal loaded turns anyway.
+        // Keep currently loaded turns visible.
       }
     }
-    setVisibleTurnCount((c) => c + VISIBLE_TURNS_STEP);
   };
+
+  const handleLoadEventDetail = useCallback((seq: number) => {
+    const runId = activeRunIdRef.current;
+    if (!runId) return;
+    void riderBridge.app
+      .callServerTool({
+        name: 'app_get_event_detail',
+        arguments: { runId, seq },
+      })
+      .then((res) => {
+        const sc = res.structuredContent as { runId?: string; seq?: number; detail?: string } | undefined;
+        if (sc && sc.runId === runId && typeof sc.detail === 'string') {
+          setActiveRun((prev) => {
+            if (!prev || prev.id !== runId) return prev;
+            return {
+              ...prev,
+              turns: prev.turns.map((turn) => {
+                if (!turn.events.some((e) => e.seq === seq)) return turn;
+                return {
+                  ...turn,
+                  events: turn.events.map((e) =>
+                    e.seq === seq ? { ...e, detail: sc.detail, hasDetail: false } : e,
+                  ),
+                };
+              }),
+            };
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal; user can retry opening.
+      });
+  }, []);
 
   const handleCreatePod = async (params: {
     title: string;
@@ -426,11 +482,9 @@ export const App: React.FC = () => {
     sandbox: SandboxMode;
     worktree: boolean;
   }) => {
-    const app = appRef.current;
-    if (!app) return;
     setCreatingPod(true);
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_create_run',
         arguments: {
           ...params,
@@ -438,7 +492,7 @@ export const App: React.FC = () => {
         },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
         setTab('dialogue');
         pinnedToBottomRef.current = true;
       }
@@ -457,11 +511,9 @@ export const App: React.FC = () => {
     total?: number;
     unit?: string;
   }) => {
-    const app = appRef.current;
-    if (!app) return;
     setTrackingJob(true);
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_track_job',
         arguments: {
           ...params,
@@ -481,33 +533,32 @@ export const App: React.FC = () => {
   };
 
   const handleDismissJob = useCallback(
-    async (jobId: string) => {
-      const app = appRef.current;
-      if (!app) return;
-      try {
-        const res = await app.callServerTool({
+    (jobId: string) => {
+      void riderBridge.app
+        .callServerTool({
           name: 'app_remove_job',
           arguments: {
             jobId,
             conversationId: conversationIdRef.current,
             activeRunId: activeRunIdRef.current ?? undefined,
           },
+        })
+        .then((res) => {
+          if (res.structuredContent) {
+            applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
+          }
+        })
+        .catch((err) => {
+          showToast(`Dismiss failed: ${err instanceof Error ? err.message : String(err)}`);
         });
-        if (res.structuredContent) {
-          applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
-        }
-      } catch (err) {
-        showToast(`Dismiss failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
     },
     [applySnapshot, showToast],
   );
 
   const handleStop = async () => {
-    const app = appRef.current;
-    if (!app || !activeRun) return;
+    if (!activeRun) return;
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_stop_run',
         arguments: { runId: activeRun.id },
       });
@@ -521,14 +572,12 @@ export const App: React.FC = () => {
   };
 
   const handleSendCat = async (message: string) => {
-    const app = appRef.current;
-    if (!app) return;
     setSending(true);
     try {
       const prefix = activeRun
         ? `[Cat Ride Dragon · "${activeRun.title}" (${activeRun.id})]\n`
         : '[Cat Ride Dragon]\n';
-      await app.sendMessage({
+      await riderBridge.app.sendMessage({
         role: 'user',
         content: [{ type: 'text', text: `${prefix}${message}` }],
       });
@@ -541,16 +590,15 @@ export const App: React.FC = () => {
   };
 
   const handleSendDragon = async (message: string, mode: QueueMode) => {
-    const app = appRef.current;
-    if (!app || !activeRun) return;
+    if (!activeRun) return;
     setSending(true);
     try {
-      const res = await app.callServerTool({
+      const res = await riderBridge.app.callServerTool({
         name: 'app_send_dragon',
         arguments: { runId: activeRun.id, prompt: message, mode },
       });
       if (res.structuredContent) {
-        applySnapshot(res.structuredContent as unknown as AppStateSnapshot, true);
+        applySnapshot(res.structuredContent as unknown as AppStateSnapshot);
         setTab('dialogue');
       }
       pinnedToBottomRef.current = true;
@@ -563,20 +611,8 @@ export const App: React.FC = () => {
 
   const handleOpenFile = useCallback(
     async (file: FileTouch) => {
-      const app = appRef.current;
-      if (!app) return;
-      try {
-        const result = await app.request(
-          {
-            method: 'com.google.antigravity/toggle-aux-pane',
-            params: { tabType: 'fileView', uri: toFileUri(file.path) },
-          } as unknown as Parameters<McpApp['request']>[0],
-          TogglePaneResultSchema,
-        );
-        if (result.isError) {
-          showToast(`File: ${file.path}`);
-        }
-      } catch {
+      const ok = await riderBridge.openFileInAuxPane(toFileUri(file.path));
+      if (!ok) {
         showToast(`File: ${file.path}`);
       }
     },
@@ -585,9 +621,8 @@ export const App: React.FC = () => {
 
   const handleOpenLink = useCallback(
     (url: string) => {
-      const app = appRef.current;
-      if (app?.getHostCapabilities()?.openLinks) {
-        void app.openLink({ url }).catch(() => showToast(url));
+      if (riderBridge.app.getHostCapabilities()?.openLinks) {
+        void riderBridge.app.openLink({ url }).catch(() => showToast(url));
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
@@ -913,11 +948,17 @@ export const App: React.FC = () => {
         )}
 
         {/* Pinned Training / Download Progress Bar Tray */}
-        <JobProgressTray jobs={jobs} onDismissJob={(id) => void handleDismissJob(id)} />
+        <JobProgressTray jobs={jobs} onDismissJob={handleDismissJob} />
 
         {/* Main Chat / Activity / Review Scroll Area */}
         <main className="chat-scroll" ref={bodyRef} onScroll={handleScroll}>
-          {!activeRun ? (
+          {!hydrated ? (
+            <div className="chat-feed crd-skeleton-feed" aria-busy="true" aria-label="Loading sessions">
+              <div className="crd-skeleton crd-skeleton-bubble" />
+              <div className="crd-skeleton crd-skeleton-pill" />
+              <div className="crd-skeleton crd-skeleton-card" />
+            </div>
+          ) : !activeRun ? (
             <div className="crd-empty">
               <div className="brand-medallions">
                 <span className="medal medal-ag">
@@ -962,16 +1003,20 @@ export const App: React.FC = () => {
                 run={activeRun}
                 onOpenLink={handleOpenLink}
                 onCopyText={handleCopyText}
+                onLoadEventDetail={handleLoadEventDetail}
               />
             </div>
           ) : (
             <div className="chat-feed">
               {(() => {
                 const activeSummary = runs.find((r) => r.id === activeRun.id);
-                const totalKnownTurns = Math.max(activeRun.turns.length, activeSummary?.turnCount ?? 0);
+                const totalKnownTurns = Math.max(
+                  activeRun.totalTurnCount ?? activeRun.turns.length,
+                  activeSummary?.turnCount ?? 0,
+                );
                 const startIdx = Math.max(0, activeRun.turns.length - visibleTurnCount);
                 const visibleTurns = activeRun.turns.slice(startIdx);
-                const hiddenCount = totalKnownTurns - visibleTurns.length;
+                const hiddenCount = Math.max(0, totalKnownTurns - visibleTurns.length);
                 return (
                   <>
                     {hiddenCount > 0 && (
@@ -998,6 +1043,7 @@ export const App: React.FC = () => {
                         onOpenFile={handleOpenFile}
                         onOpenLink={handleOpenLink}
                         onCopyText={handleCopyText}
+                        onLoadEventDetail={handleLoadEventDetail}
                       />
                     ))}
                   </>

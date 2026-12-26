@@ -4,6 +4,10 @@ import path from 'node:path';
 import type { DiffFileEntry, FileTouch, Run, RunDiffResponse } from '../shared/types.js';
 
 const MAX_DIFF_BYTES = 64 * 1024;
+const GIT_HEAD_PATH_TTL_MS = 10_000;
+
+const cwdToHeadPathCache = new Map<string, { headPath: string | null; expiresAt: number }>();
+const headContentCache = new Map<string, { mtimeMs: number; branch?: string }>();
 
 function runGit(cwd: string, args: string[]): string | null {
   try {
@@ -19,15 +23,17 @@ function runGit(cwd: string, args: string[]): string | null {
   }
 }
 
-export function detectGitBranch(cwd: string): string | undefined {
-  if (!cwd) return undefined;
-  let current: string;
-  try {
-    current = path.resolve(cwd);
-  } catch {
-    return undefined;
+function resolveGitHeadPath(resolvedCwd: string): string | null {
+  const now = Date.now();
+  const cached = cwdToHeadPathCache.get(resolvedCwd);
+  if (cached && cached.expiresAt > now) {
+    if (cached.headPath || !fs.existsSync(path.join(resolvedCwd, '.git'))) {
+      return cached.headPath;
+    }
   }
 
+  let current = resolvedCwd;
+  let found: string | null = null;
   // Pure filesystem lookup (zero git subprocess spawn) supporting standard repos and git worktrees.
   for (let depth = 0; depth < 32; depth++) {
     const dotGit = path.join(current, '.git');
@@ -45,21 +51,58 @@ export function detectGitBranch(cwd: string): string | undefined {
         }
       }
       if (headPath && fs.existsSync(headPath)) {
-        const head = fs.readFileSync(headPath, 'utf8').trim();
-        if (head.startsWith('ref:')) {
-          const ref = head.slice(4).trim();
-          return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
-        }
-        return head ? head.slice(0, 8) : undefined;
+        found = headPath;
       }
-      return undefined;
+      break;
     } catch {
       const parent = path.dirname(current);
-      if (parent === current) return undefined;
+      if (parent === current) break;
       current = parent;
     }
   }
-  return undefined;
+
+  if (cwdToHeadPathCache.size > 256) {
+    cwdToHeadPathCache.clear();
+  }
+  cwdToHeadPathCache.set(resolvedCwd, { headPath: found, expiresAt: now + GIT_HEAD_PATH_TTL_MS });
+  return found;
+}
+
+export function detectGitBranch(cwd: string): string | undefined {
+  if (!cwd) return undefined;
+  let resolved: string;
+  try {
+    resolved = path.resolve(cwd);
+  } catch {
+    return undefined;
+  }
+
+  const headPath = resolveGitHeadPath(resolved);
+  if (!headPath) return undefined;
+
+  try {
+    const stat = fs.statSync(headPath);
+    const cached = headContentCache.get(headPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs) {
+      return cached.branch;
+    }
+    const head = fs.readFileSync(headPath, 'utf8').trim();
+    let branch: string | undefined;
+    if (head.startsWith('ref:')) {
+      const ref = head.slice(4).trim();
+      branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+    } else {
+      branch = head ? head.slice(0, 8) : undefined;
+    }
+    if (headContentCache.size > 256) {
+      headContentCache.clear();
+    }
+    headContentCache.set(headPath, { mtimeMs: stat.mtimeMs, branch });
+    return branch;
+  } catch {
+    cwdToHeadPathCache.delete(resolved);
+    return undefined;
+  }
 }
 
 function clampDiff(text: string): string {

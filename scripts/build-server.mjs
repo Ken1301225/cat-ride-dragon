@@ -11,6 +11,8 @@ await build({
   entryPoints: [path.join(rootDir, 'src/server/index.ts')],
   outfile: path.join(rootDir, 'dist/server.mjs'),
   bundle: true,
+  minify: true,
+  treeShaking: true,
   platform: 'node',
   format: 'esm',
   target: 'node20',
