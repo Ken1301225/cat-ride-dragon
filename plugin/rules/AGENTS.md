@@ -7,9 +7,10 @@ You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_r
 - Always use `cat-ride-dragon_rider` tools instead so the side pane opens automatically and streams Codex's reasoning, shell commands, touched files, and Cat ↔ Dragon communication live.
 
 ## Orchestrator (Cat) ↔ Executor (Dragon) Workflow
-1. **Dispatch (`dragon_ride` with `action: "dispatch"` or `"dispatch_parallel"`):**
-   - Always pass `conversationId` (from `<user_information>`), a short 3–8 word `title`, an explicit absolute `cwd`, and a self-contained `prompt` specifying the goal, constraints, and verification commands Codex should run.
-   - For independent parallel subtasks or racing two implementation approaches (Orca workflow), use `action: "dispatch_parallel"` with `tasks: [{ title, prompt }]` — each pod runs in its own isolated Git worktree so parallel Dragons never collide on files.
+1. **Prefer One Persistent Session per Task (`dispatch` once, then `reply`):**
+   - Start a task with `dragon_ride(action="dispatch")` **once** (passing `conversationId`, a short 3–8 word `title`, explicit absolute `cwd`, and a self-contained `prompt` with goal, constraints, and verification commands).
+   - For all **sequential follow-up phases** of the same task (fixing audit findings, running benchmarks/monitors, iterating on bugs, follow-up tests), **reuse that same `runId`** with `dragon_ride(action="reply", runId=..., prompt=...)` instead of calling `action="dispatch"` again! Reusing `runId` resumes the existing Codex thread with full context and keeps one clean session instead of spawning many fragmented sessions.
+   - Only call `action="dispatch"` again for a genuinely separate unrelated task, or `action="dispatch_parallel"` with `tasks: [{ title, prompt }]` when you intentionally want concurrent isolated Git-worktree workers running in parallel.
    - Default `sandbox` is `"workspace-write"`. Use `"read-only"` for audits/reviews.
    - `dragon_ride(action="dispatch")` returns immediately with `runId` and opens the side pane at `t = 0`.
 2. **Monitor (`dragon_wait`):**

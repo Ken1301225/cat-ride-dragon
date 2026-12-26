@@ -33,7 +33,7 @@ import {
 import { JumpPalette } from './components/JumpPalette.js';
 import { NewPodModal } from './components/NewPodModal.js';
 import { JobProgressTray } from './components/ProgressCard.js';
-import { Sidebar, groupRunsByProject } from './components/Sidebar.js';
+import { Sidebar, groupRunsIntoFolders } from './components/Sidebar.js';
 import { TrackJobModal } from './components/TrackJobModal.js';
 import {
   type BulkFoldSignal,
@@ -142,6 +142,9 @@ export const App: React.FC = () => {
   const [canTellCat, setCanTellCat] = useState(initialBridge.canTellCat);
   const [runs, setRuns] = useState<RunSummary[]>(initialBridge.snapshot?.runs ?? []);
   const [jobs, setJobs] = useState<TrackedJob[]>(initialBridge.snapshot?.jobs ?? []);
+  const [conversationId, setConversationId] = useState<string | undefined>(
+    initialBridge.snapshot?.conversationId,
+  );
   const [activeRun, setActiveRun] = useState<Run | null>(initialBridge.snapshot?.activeRun ?? null);
   const [visibleTurnCount, setVisibleTurnCount] = useState(VISIBLE_TURNS_STEP);
 
@@ -196,7 +199,10 @@ export const App: React.FC = () => {
   const applySnapshot = useCallback((snap: AppStateSnapshot | undefined) => {
     if (!snap) return;
     setHydrated(true);
-    if (snap.conversationId) conversationIdRef.current = snap.conversationId;
+    if (snap.conversationId) {
+      conversationIdRef.current = snap.conversationId;
+      setConversationId(snap.conversationId);
+    }
     if (snap.stateSignature) stateSignatureRef.current = snap.stateSignature;
     if (Array.isArray(snap.runs)) setRuns(snap.runs);
     if (Array.isArray(snap.jobs)) setJobs(snap.jobs);
@@ -654,7 +660,7 @@ export const App: React.FC = () => {
     return paths.size;
   }, [activeRun, diffData]);
 
-  const compactGroups = useMemo(() => {
+  const compactFolders = useMemo(() => {
     const q = compactQuery.trim().toLowerCase();
     const filtered = q
       ? runs.filter(
@@ -665,8 +671,8 @@ export const App: React.FC = () => {
             (r.gitBranch && r.gitBranch.toLowerCase().includes(q)),
         )
       : runs;
-    return groupRunsByProject(filtered);
-  }, [runs, compactQuery]);
+    return groupRunsIntoFolders(filtered, conversationId);
+  }, [runs, compactQuery, conversationId]);
   const isExternal = activeRun?.source === 'external';
   const projectLabel = activeRun ? projectNameFromCwd(activeRun.cwd) : 'Cat Ride Dragon';
 
@@ -676,7 +682,7 @@ export const App: React.FC = () => {
       <Sidebar
         runs={runs}
         activeRunId={activeRun?.id}
-        conversationId={conversationIdRef.current}
+        conversationId={conversationId}
         onSelectRun={(id) => void handleSelectRun(id)}
         onNewPod={() => setNewPodOpen(true)}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -713,39 +719,47 @@ export const App: React.FC = () => {
                   placeholder="Filter sessions…"
                 />
               </div>
-              {compactGroups.length === 0 ? (
+              {compactFolders.length === 0 ? (
                 <div className="empty-side">No matching sessions.</div>
               ) : (
-                compactGroups.map(({ project, runs: items }) => (
-                  <details key={project} className="task-section" open>
-                    <summary className="task-group">
-                      <span>{project}</span>
-                      <span className="proj-count">{items.length}</span>
-                    </summary>
-                    {items.map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        className="task-option"
-                        aria-current={r.id === activeRun?.id ? 'true' : undefined}
-                        onClick={() => void handleSelectRun(r.id)}
-                      >
-                        <span
-                          className={`status-dot ${
-                            r.status === 'running' ? 'running' : r.status === 'error' ? 'error' : 'done'
-                          }`}
-                        />
-                        <span className="task-copy">
-                          <span className="task-title">{r.title}</span>
-                          <small>
-                            {r.source === 'external' ? 'Background · ' : ''}
-                            {r.model || r.sandbox} · {r.turnCount} turns
-                          </small>
-                        </span>
-                      </button>
-                    ))}
-                  </details>
-                ))
+                compactFolders.map((folder) => {
+                  const hasRunning = folder.runs.some((i) => i.status === 'running');
+                  const hasActive = folder.runs.some((i) => i.id === activeRun?.id);
+                  return (
+                    <details
+                      key={folder.key}
+                      className="task-section"
+                      open={folder.kind === 'current-chat' || hasActive || hasRunning || compactFolders.length <= 2}
+                    >
+                      <summary className="task-group">
+                        <span>{folder.label}</span>
+                        <span className="proj-count">{folder.runs.length}</span>
+                      </summary>
+                      {folder.runs.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          className="task-option"
+                          aria-current={r.id === activeRun?.id ? 'true' : undefined}
+                          onClick={() => void handleSelectRun(r.id)}
+                        >
+                          <span
+                            className={`status-dot ${
+                              r.status === 'running' ? 'running' : r.status === 'error' ? 'error' : 'done'
+                            }`}
+                          />
+                          <span className="task-copy">
+                            <span className="task-title">{r.title}</span>
+                            <small>
+                              {r.source === 'external' ? 'Background · ' : ''}
+                              {r.model || r.sandbox} · {r.turnCount} turns
+                            </small>
+                          </span>
+                        </button>
+                      ))}
+                    </details>
+                  );
+                })
               )}
             </div>
           </details>

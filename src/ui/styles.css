@@ -277,37 +277,30 @@ svg {
 }
 
 .side-head {
-  padding: 4px 12px 10px;
+  padding: 2px 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
-.side-scope-row {
+.side-search-row {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.ctrl-select {
+.side-search-row .search-field {
   flex: 1 1 auto;
   min-width: 0;
-  background: var(--surface-warm);
-  color: var(--ink-2);
-  border: 1px solid transparent;
-  border-radius: 20px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
 }
 
-.ctrl-select:hover,
-.ctrl-select:focus {
-  outline: none;
-  background: var(--surface);
+.proj-group.is-current-chat > .proj-head {
   color: var(--ink);
-  border-color: var(--border);
+}
+
+.proj-group.is-current-chat > .proj-head .proj-folder {
+  color: var(--provider);
+  opacity: 1;
 }
 
 .side-new-btn {

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MarkdownText } from '../src/ui/components/MarkdownText.js';
 import { JobProgressTray, ProgressCard } from '../src/ui/components/ProgressCard.js';
+import { Sidebar, groupRunsIntoFolders } from '../src/ui/components/Sidebar.js';
 import { TurnCard, isLongMessage } from '../src/ui/components/TurnCard.js';
 
 describe('MarkdownText GFM rendering', () => {
@@ -306,5 +307,77 @@ describe('MarkdownText GFM rendering', () => {
       expect(tag).toMatch(/\bheight="\d+"/);
     }
     expect(html).toContain('class="touched-open-ic" width="12" height="12"');
+  });
+
+  it('groups sessions in the same chat into a single folder and removes the top scope dropdown from Sidebar', () => {
+    const runs = [
+      {
+        id: 'run-1',
+        conversationId: 'chat-A',
+        source: 'managed' as const,
+        executor: 'codex' as const,
+        title: 'Run and monitor Track 2',
+        cwd: '/work/SpecFidelity-Bench',
+        sandbox: 'workspace-write' as const,
+        status: 'running' as const,
+        createdAt: '2026-12-26T04:00:00.000Z',
+        updatedAt: '2026-12-26T04:25:00.000Z',
+        turnCount: 3,
+        filesTouchedCount: 2,
+        lastSeq: 10,
+      },
+      {
+        id: 'run-2',
+        conversationId: 'chat-A',
+        source: 'managed' as const,
+        executor: 'codex' as const,
+        title: 'Adversarial audit',
+        cwd: '/work/SpecFidelity-Bench',
+        sandbox: 'read-only' as const,
+        status: 'idle' as const,
+        createdAt: '2026-12-26T00:40:00.000Z',
+        updatedAt: '2026-12-26T00:45:00.000Z',
+        turnCount: 1,
+        filesTouchedCount: 0,
+        lastSeq: 4,
+      },
+      {
+        id: 'ext-1',
+        source: 'external' as const,
+        executor: 'codex' as const,
+        title: 'Background overleaf task',
+        cwd: '/work/overleaf',
+        sandbox: 'workspace-write' as const,
+        status: 'idle' as const,
+        createdAt: '2026-12-25T10:00:00.000Z',
+        updatedAt: '2026-12-25T10:05:00.000Z',
+        turnCount: 2,
+        filesTouchedCount: 1,
+        lastSeq: 6,
+      },
+    ];
+
+    const folders = groupRunsIntoFolders(runs, 'chat-A');
+    expect(folders).toHaveLength(2);
+    expect(folders[0]!.kind).toBe('current-chat');
+    expect(folders[0]!.label).toBe('Current Chat · SpecFidelity-Bench');
+    expect(folders[0]!.runs.map((r) => r.id)).toEqual(['run-1', 'run-2']);
+    expect(folders[1]!.kind).toBe('project');
+    expect(folders[1]!.label).toBe('overleaf');
+
+    const sidebarHtml = renderToStaticMarkup(
+      React.createElement(Sidebar, {
+        runs,
+        activeRunId: 'run-1',
+        conversationId: 'chat-A',
+        onSelectRun: () => {},
+        onNewPod: () => {},
+        onOpenPalette: () => {},
+      }),
+    );
+
+    expect(sidebarHtml).not.toContain('<select');
+    expect(sidebarHtml).toContain('Current Chat · SpecFidelity-Bench');
+    expect(sidebarHtml).toContain('overleaf');
   });
 });
