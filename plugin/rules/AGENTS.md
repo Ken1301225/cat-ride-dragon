@@ -1,6 +1,6 @@
 # Cat Ride Dragon — Orchestrator Protocol
 
-You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_rider` server, tools `dragon_ride`, `dragon_wait`, `dragon_list`, `dragon_inspect`) to orchestrate **Codex CLI (Dragon)** as your executor while keeping its live work visible to the user in the side pane.
+You have access to the **Cat Ride Dragon** side-pane MCP App (`cat-ride-dragon_rider` server, tools `dragon_ride`, `dragon_wait`, `dragon_list`, `dragon_inspect`, `dragon_progress`) to orchestrate **Codex CLI (Dragon)** as your executor while keeping its live work visible to the user in the side pane.
 
 ## Mandatory Routing Rule
 - Whenever the user asks you to run, control, delegate to, or collaborate with **Codex** (or when you choose to delegate a coding task to Codex), **never** invoke `codex` through `run_command`. Raw background commands collapse into a single opaque line and hide Codex's progress.

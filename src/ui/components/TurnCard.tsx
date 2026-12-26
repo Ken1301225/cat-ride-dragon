@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { FileTouch, TraceEvent, Turn } from '../../shared/types.js';
+import type { FileTouch, TokenUsage, TraceEvent, Turn } from '../../shared/types.js';
 import {
   AlertIcon,
-  CatIcon,
+  AntigravityIcon,
+  CheckIcon,
+  CodexIcon,
   CopyIcon,
-  DragonIcon,
-  FileIcon,
+  OpenFileIcon,
   RadarIcon,
   SparkleIcon,
-  TerminalIcon,
 } from './Icons.js';
 import { DiffView, MarkdownText } from './MarkdownText.js';
+import { ProgressCard } from './ProgressCard.js';
 
 export type MessageFoldMode = 'expanded' | 'clamped' | 'folded';
 
@@ -26,6 +27,7 @@ export interface DrawerToggleSignal {
 
 interface TurnCardProps {
   turn: Turn;
+  model?: string;
   isLatest: boolean;
   defaultExpandThinking?: boolean;
   defaultExpandExec?: boolean;
@@ -43,6 +45,40 @@ function formatDuration(ms: number): string {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function formatStamp(iso: string): string {
+  try {
+    const d = new Date(iso);
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const da = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${mo}-${da} ${hh}:${mm}`;
+  } catch {
+    return '';
+  }
+}
+
+function formatTokenLine(usage?: TokenUsage): { headline: string; details: string } | null {
+  if (!usage) return null;
+  const input = usage.inputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  const cached = usage.cachedInputTokens ?? 0;
+  const total = input + output;
+  if (total <= 0) return null;
+  const totalText = total >= 1000 ? `${(total / 1000).toFixed(1)}k` : String(total);
+  const cachePct = input > 0 ? Math.round((cached / input) * 100) : 0;
+  const headline =
+    cachePct > 0
+      ? `Turn total ${totalText} tokens, ${cachePct}% cached`
+      : `Turn total ${totalText} tokens`;
+  const parts = [`Input ${input.toLocaleString('en-US')}`, `Output ${output.toLocaleString('en-US')}`];
+  if (cached > 0) parts.push(`Cached ${cached.toLocaleString('en-US')}`);
+  if (usage.reasoningOutputTokens) {
+    parts.push(`Reasoning ${usage.reasoningOutputTokens.toLocaleString('en-US')}`);
+  }
+  return { headline, details: parts.join(' · ') };
 }
 
 export function countLines(text: string): number {
@@ -78,7 +114,6 @@ function splitTurnEvents(turn: Turn): {
   for (const evt of turn.events) {
     if (evt.kind === 'agent_message') {
       const body = (evt.detail ?? evt.summary ?? '').trim();
-      // Keep only intermediate progress commentary in Thinking; finalReply renders as Final Answer
       if (body && body !== finalBody) {
         if (!thinkingItems.some((c) => c.kind === 'agent_message' && (c.detail ?? c.summary).trim() === body)) {
           thinkingItems.push(evt);
@@ -100,6 +135,10 @@ function splitTurnEvents(turn: Turn): {
       continue;
     }
 
+    if (evt.kind === 'status' || evt.kind === 'usage') {
+      continue;
+    }
+
     if (evt.itemId) {
       const existingIdx = execByItemId.get(evt.itemId);
       if (existingIdx !== undefined) {
@@ -114,422 +153,511 @@ function splitTurnEvents(turn: Turn): {
   return { thinkingItems, execItems };
 }
 
-export const TurnCard: React.FC<TurnCardProps> = React.memo(({
-  turn,
-  isLatest,
-  defaultExpandThinking = false,
-  defaultExpandExec = false,
-  thinkingSignal,
-  execSignal,
-  bulkFold,
-  nowMs,
-  onOpenFile,
-  onOpenLink,
-  onCopyText,
-}) => {
-  const [promptMode, setPromptMode] = useState<MessageFoldMode>(() =>
-    isLongMessage(turn.prompt) ? 'clamped' : 'expanded',
-  );
-  const [replyMode, setReplyMode] = useState<MessageFoldMode>(() =>
-    !isLatest && turn.finalReply && isLongMessage(turn.finalReply) ? 'clamped' : 'expanded',
-  );
-  // Thinking and Execution both default to folded so the final answer stays clean and prominent.
-  const [thinkingExpanded, setThinkingExpanded] = useState<boolean>(defaultExpandThinking);
-  const [execExpanded, setExecExpanded] = useState<boolean>(defaultExpandExec);
-  const [expandedOutputs, setExpandedOutputs] = useState<Record<number, boolean>>({});
+function formatFileKindLabel(action: FileTouch['action']): { label: string; cls: string } {
+  if (action === 'created') return { label: 'Added', cls: 'k-add' };
+  if (action === 'deleted') return { label: 'Deleted', cls: 'k-del' };
+  if (action === 'modified') return { label: 'Modified', cls: 'k-upd' };
+  return { label: 'Edited', cls: 'k-write' };
+}
 
-  useEffect(() => {
-    if (!thinkingSignal || thinkingSignal.version === 0) return;
-    setThinkingExpanded(thinkingSignal.expanded);
-  }, [thinkingSignal]);
+export const TurnCard: React.FC<TurnCardProps> = React.memo(
+  ({
+    turn,
+    model,
+    isLatest,
+    defaultExpandThinking = false,
+    defaultExpandExec = false,
+    thinkingSignal,
+    execSignal,
+    bulkFold,
+    nowMs,
+    onOpenFile,
+    onOpenLink,
+    onCopyText,
+  }) => {
+    const [promptMode, setPromptMode] = useState<MessageFoldMode>(() =>
+      isLongMessage(turn.prompt) ? 'clamped' : 'expanded',
+    );
+    const [replyMode, setReplyMode] = useState<MessageFoldMode>(() =>
+      !isLatest && turn.finalReply && isLongMessage(turn.finalReply) ? 'clamped' : 'expanded',
+    );
+    // Thinking and Execution both default to folded so the final answer stays clean and prominent.
+    const [thinkingExpanded, setThinkingExpanded] = useState<boolean>(defaultExpandThinking);
+    const [execExpanded, setExecExpanded] = useState<boolean>(defaultExpandExec);
+    const [tokenExpanded, setTokenExpanded] = useState(false);
+    const [expandedOutputs, setExpandedOutputs] = useState<Record<number, boolean>>({});
 
-  useEffect(() => {
-    if (!execSignal || execSignal.version === 0) return;
-    setExecExpanded(execSignal.expanded);
-  }, [execSignal]);
+    useEffect(() => {
+      if (!thinkingSignal || thinkingSignal.version === 0) return;
+      setThinkingExpanded(thinkingSignal.expanded);
+    }, [thinkingSignal]);
 
-  useEffect(() => {
-    if (!bulkFold || bulkFold.version === 0) return;
-    setPromptMode(bulkFold.mode);
-    setReplyMode(bulkFold.mode);
-  }, [bulkFold]);
+    useEffect(() => {
+      if (!execSignal || execSignal.version === 0) return;
+      setExecExpanded(execSignal.expanded);
+    }, [execSignal]);
 
-  const { thinkingItems, execItems } = useMemo(() => splitTurnEvents(turn), [turn]);
+    useEffect(() => {
+      if (!bulkFold || bulkFold.version === 0) return;
+      setPromptMode(bulkFold.mode);
+      setReplyMode(bulkFold.mode);
+    }, [bulkFold]);
 
-  const isRunning = turn.status === 'running';
+    const { thinkingItems, execItems } = useMemo(() => splitTurnEvents(turn), [turn]);
+    const tokenLine = useMemo(() => formatTokenLine(turn.tokenUsage), [turn.tokenUsage]);
 
-  const thinkStats = useMemo(() => {
-    let thoughts = 0;
-    let updates = 0;
-    for (const item of thinkingItems) {
-      if (item.kind === 'reasoning') thoughts += 1;
-      else updates += 1;
-    }
-    const parts: string[] = [];
-    if (thoughts > 0) parts.push(`${thoughts} thought${thoughts === 1 ? '' : 's'}`);
-    if (updates > 0) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
-    return parts.join(' · ');
-  }, [thinkingItems]);
+    const isRunning = turn.status === 'running';
+    const durationMs = turn.startedAt
+      ? (turn.endedAt ? Date.parse(turn.endedAt) : nowMs || Date.now()) - Date.parse(turn.startedAt)
+      : 0;
+    const durationText = turn.startedAt ? formatDuration(durationMs) : '';
 
-  const execSummary = useMemo(() => {
-    let commands = 0;
-    let errors = 0;
-    for (const item of execItems) {
-      if (item.kind === 'command') commands += 1;
-      else if (item.kind === 'error') errors += 1;
-    }
-    const parts: string[] = [];
-    if (commands > 0) parts.push(`${commands} cmd${commands === 1 ? '' : 's'}`);
-    if (turn.filesTouched.length > 0) {
-      parts.push(`${turn.filesTouched.length} file${turn.filesTouched.length === 1 ? '' : 's'}`);
-    }
-    if (errors > 0) parts.push(`${errors} alert${errors === 1 ? '' : 's'}`);
-    if (parts.length === 0) parts.push(`${execItems.length} step${execItems.length === 1 ? '' : 's'}`);
-    return parts.join(' · ');
-  }, [execItems, turn.filesTouched.length]);
+    const thinkSummary = useMemo(() => {
+      let thoughts = 0;
+      let updates = 0;
+      for (const item of thinkingItems) {
+        if (item.kind === 'reasoning') thoughts += 1;
+        else updates += 1;
+      }
+      const parts: string[] = [];
+      if (thoughts > 0) parts.push(`${thoughts} thought${thoughts === 1 ? '' : 's'}`);
+      if (updates > 0) parts.push(`${updates} update${updates === 1 ? '' : 's'}`);
+      return parts.join(', ');
+    }, [thinkingItems]);
 
-  const durationMs = turn.startedAt
-    ? (turn.endedAt ? Date.parse(turn.endedAt) : nowMs) - Date.parse(turn.startedAt)
-    : 0;
+    const execSummary = useMemo(() => {
+      let cmds = 0;
+      let errs = 0;
+      for (const item of execItems) {
+        if (item.kind === 'command') cmds += 1;
+        else if (item.kind === 'error') errs += 1;
+      }
+      const parts: string[] = [];
+      if (cmds > 0) parts.push(`${cmds} command${cmds === 1 ? '' : 's'}`);
+      if (turn.filesTouched.length > 0) {
+        parts.push(`${turn.filesTouched.length} file${turn.filesTouched.length === 1 ? '' : 's'}`);
+      }
+      if (errs > 0) parts.push(`${errs} alert${errs === 1 ? '' : 's'}`);
+      if (durationText) parts.push(durationText);
+      if (parts.length === 0) parts.push(`${execItems.length} step${execItems.length === 1 ? '' : 's'}`);
+      return parts.join(', ');
+    }, [execItems, turn.filesTouched.length, durationText]);
 
-  const toggleOutput = (seq: number) => {
-    setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
-  };
+    const toggleOutput = (seq: number) => {
+      setExpandedOutputs((prev) => ({ ...prev, [seq]: !prev[seq] }));
+    };
 
-  const toggleMessageMode = (current: MessageFoldMode, setter: (next: MessageFoldMode) => void) => {
-    setter(current === 'expanded' ? 'folded' : 'expanded');
-  };
+    const senderLabel =
+      turn.sender === 'cat'
+        ? 'Antigravity'
+        : turn.sender === 'user'
+          ? 'You · Direct'
+          : 'Background';
 
-  const senderTitle =
-    turn.sender === 'cat'
-      ? 'Cat'
-      : turn.sender === 'user'
-        ? 'You'
-        : 'Background';
+    const promptLineCount = useMemo(() => countLines(turn.prompt), [turn.prompt]);
+    const replyLineCount = useMemo(
+      () => (turn.finalReply ? countLines(turn.finalReply) : 0),
+      [turn.finalReply],
+    );
 
-  const senderRole =
-    turn.sender === 'cat'
-      ? 'Orchestrator'
-      : turn.sender === 'user'
-        ? 'Direct order'
-        : 'External prompt';
+    const hasDragonSection =
+      isRunning ||
+      thinkingItems.length > 0 ||
+      execItems.length > 0 ||
+      Boolean(turn.finalReply) ||
+      Boolean(turn.errorMessage) ||
+      Boolean(turn.liveProgress) ||
+      turn.status === 'queued';
 
-  const promptLineCount = useMemo(() => countLines(turn.prompt), [turn.prompt]);
-  const replyLineCount = useMemo(
-    () => (turn.finalReply ? countLines(turn.finalReply) : 0),
-    [turn.finalReply],
-  );
-
-  return (
-    <article className={`crd-turn ${isRunning ? 'is-live' : ''}`}>
-      {/* Sender Message Block */}
-      <div className={`crd-msg crd-msg-prompt sender-${turn.sender}`}>
-        <div className="crd-msg-head">
-          <div className="crd-msg-author">
-            <span className={`crd-avatar ${turn.sender}`}>
-              {turn.sender === 'cat' ? (
-                <CatIcon className="crd-icon-xs" />
-              ) : turn.sender === 'external' ? (
-                <RadarIcon className="crd-icon-xs" />
-              ) : (
-                <DragonIcon className="crd-icon-xs" />
-              )}
-            </span>
-            <span className="crd-author-name">{senderTitle}</span>
-            <span className="crd-author-role">{senderRole}</span>
-            <span className="crd-turn-num">#{turn.index}</span>
-          </div>
-
-          <div className="crd-turn-meta">
-            {turn.startedAt && <span className="crd-duration">{formatDuration(durationMs)}</span>}
-            <span className={`crd-turn-status ${turn.status}`}>
-              {turn.status === 'running' && <span className="crd-spinner" aria-hidden="true" />}
-              {turn.status === 'running'
-                ? 'Running'
-                : turn.status === 'completed'
-                  ? 'Done'
-                  : turn.status === 'queued'
-                    ? 'Queued'
-                    : turn.status === 'interrupted'
-                      ? 'Stopped'
-                      : 'Failed'}
-            </span>
-            <button
-              type="button"
-              className="crd-fold-btn"
-              title={promptMode === 'expanded' ? 'Fold message' : 'Unfold full message'}
-              onClick={() => toggleMessageMode(promptMode, setPromptMode)}
-            >
-              {promptMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
-            </button>
-          </div>
-        </div>
-
-        {promptMode === 'folded' ? (
-          <button
-            type="button"
-            className="crd-folded-preview"
-            onClick={() => setPromptMode('expanded')}
-          >
-            <span className="crd-folded-text">{previewLine(turn.prompt)}</span>
-            <span className="crd-folded-meta">{promptLineCount} lines · Unfold</span>
-          </button>
-        ) : (
-          <div className={`crd-msg-body ${promptMode === 'clamped' ? 'is-clamped' : ''}`}>
-            <MarkdownText
-              text={turn.prompt}
-              onOpenLink={onOpenLink}
-              onCopyCode={(code) => onCopyText(code, 'code block')}
-            />
-            {promptMode === 'clamped' && (
-              <div className="crd-clamp-fade">
-                <button
-                  type="button"
-                  className="crd-clamp-btn"
-                  onClick={() => setPromptMode('expanded')}
-                >
-                  Unfold full message ({promptLineCount} lines) ▾
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Collapsible Thinking Drawer (Reasoning + Intermediate Dragon Updates) — Folded by Default */}
-      {thinkingItems.length > 0 && (
-        <div className="crd-trace-wrap crd-thinking-wrap">
-          <button
-            type="button"
-            className="crd-trace-toggle"
-            onClick={() => setThinkingExpanded((v) => !v)}
-          >
-            <span className="crd-trace-toggle-left">
-              <span className="crd-caret">{thinkingExpanded ? '▾' : '▸'}</span>
-              <SparkleIcon className="crd-icon-xs crd-think-icon" />
-              <span className="crd-trace-title">Thinking</span>
-              <span className="crd-trace-summary-pills">{thinkStats}</span>
-            </span>
-            <span className="crd-trace-action">{thinkingExpanded ? 'Fold' : 'Unfold'}</span>
-          </button>
-
-          {thinkingExpanded && (
-            <div className="crd-thinking-list">
-              {thinkingItems.map((evt) => {
-                const body = evt.detail ?? evt.summary;
-                return (
-                  <div key={evt.seq} className={`crd-thinking-item kind-${evt.kind}`}>
-                    <div className="crd-thinking-label">
-                      {evt.kind === 'reasoning' ? 'Thought' : 'Progress update'}
-                    </div>
-                    <MarkdownText
-                      text={body}
-                      className="crd-md-subtle"
-                      onOpenLink={onOpenLink}
-                      onCopyCode={(code) => onCopyText(code, 'code block')}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Collapsible Execution Drawer (Commands, File Edits, Alerts) — Folded by Default */}
-      {execItems.length > 0 && (
-        <div className="crd-trace-wrap">
-          <button
-            type="button"
-            className="crd-trace-toggle"
-            onClick={() => setExecExpanded((v) => !v)}
-          >
-            <span className="crd-trace-toggle-left">
-              <span className="crd-caret">{execExpanded ? '▾' : '▸'}</span>
-              <TerminalIcon className="crd-icon-xs crd-exec-icon" />
-              <span className="crd-trace-title">Execution</span>
-              <span className="crd-trace-summary-pills">{execSummary}</span>
-            </span>
-            <span className="crd-trace-action">{execExpanded ? 'Fold' : 'Inspect'}</span>
-          </button>
-
-          {execExpanded && (
-            <div className="crd-trace-list">
-              {execItems.map((evt) => {
-                const isCmd = evt.kind === 'command';
-                const isFileChange = evt.kind === 'file_change';
-                const hasDetail = Boolean(evt.detail && evt.detail.trim().length > 0);
-                const detailOpen = Boolean(expandedOutputs[evt.seq]);
-                const lineCount = hasDetail ? evt.detail!.split(/\r?\n/).length : 0;
-
-                return (
-                  <div key={evt.seq} className={`crd-trace-item kind-${evt.kind}`}>
-                    <div className="crd-trace-row">
-                      <span className={`crd-trace-icon kind-${evt.kind}`}>
-                        {isCmd ? (
-                          <TerminalIcon />
-                        ) : isFileChange ? (
-                          <FileIcon />
-                        ) : evt.kind === 'error' ? (
-                          <AlertIcon />
-                        ) : (
-                          <span className="crd-bullet">•</span>
-                        )}
-                      </span>
-                      <div className={`crd-trace-summary ${isCmd ? 'crd-trace-cmd' : ''}`}>
-                        {isCmd ? evt.command || evt.summary : evt.summary}
-                      </div>
-                      {isCmd && (
-                        <span
-                          className={`crd-exit-pill ${
-                            evt.status === 'in_progress'
-                              ? 'running'
-                              : evt.exitCode === 0
-                                ? 'ok'
-                                : 'fail'
-                          }`}
-                        >
-                          {evt.status === 'in_progress'
-                            ? 'running'
-                            : evt.exitCode !== undefined
-                              ? evt.exitCode === 0
-                                ? '0'
-                                : `exit ${evt.exitCode}`
-                              : evt.status ?? 'done'}
-                        </span>
-                      )}
-                    </div>
-
-                    {hasDetail && (isCmd || isFileChange || evt.kind === 'error' || evt.kind === 'raw') && (
-                      <div className="crd-detail-block">
-                        <div className="crd-detail-bar">
-                          <button
-                            type="button"
-                            className="crd-output-btn"
-                            onClick={() => toggleOutput(evt.seq)}
-                          >
-                            {detailOpen
-                              ? `▾ Hide ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'}`
-                              : `▸ View ${isFileChange ? 'diff' : isCmd ? 'output' : 'details'} (${lineCount} lines)`}
-                          </button>
-                          {detailOpen && (
-                            <button
-                              type="button"
-                              className="crd-copy-mini"
-                              title="Copy to clipboard"
-                              onClick={() => onCopyText(evt.detail!, isFileChange ? 'Diff' : 'Output')}
-                            >
-                              <CopyIcon />
-                              <span>Copy</span>
-                            </button>
-                          )}
-                        </div>
-                        {detailOpen &&
-                          (isFileChange ? (
-                            <DiffView diff={evt.detail!} />
-                          ) : (
-                            <pre className="crd-pre">{evt.detail}</pre>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Dragon Final Answer — Always Preserved */}
-      {turn.finalReply && (
-        <div className="crd-msg crd-msg-reply">
-          <div className="crd-msg-head">
-            <div className="crd-msg-author">
-              <span className="crd-avatar dragon">
-                <DragonIcon className="crd-icon-xs" />
-              </span>
-              <span className="crd-author-name">Dragon</span>
-              <span className="crd-author-role">Final answer</span>
-            </div>
-            <div className="crd-turn-meta">
+    return (
+      <section className="round-pair">
+        {/* 1. Right-Aligned Dispatcher Bubble (Antigravity / Cat or You) */}
+        <div className="msg-row from-right">
+          <div className="msg-col ag-col">
+            <div className="speaker-line right">
+              <span className="speaker-time">{formatStamp(turn.createdAt)}</span>
+              <span className="round-tag">Turn #{turn.index}</span>
+              <span className="speaker-name">{senderLabel}</span>
               <button
                 type="button"
                 className="crd-fold-btn"
-                title={replyMode === 'expanded' ? 'Fold reply' : 'Unfold full reply'}
-                onClick={() => toggleMessageMode(replyMode, setReplyMode)}
+                title={promptMode === 'expanded' ? 'Fold message' : 'Unfold full message'}
+                onClick={() => setPromptMode(promptMode === 'expanded' ? 'folded' : 'expanded')}
               >
-                {replyMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
+                {promptMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
               </button>
-              <button
-                type="button"
-                className="crd-copy-mini"
-                title="Copy Dragon reply"
-                onClick={() => onCopyText(turn.finalReply!, 'Dragon reply')}
-              >
-                <CopyIcon />
-                <span>Copy</span>
-              </button>
+              <span className="avatar avatar-ag">
+                {turn.sender === 'external' ? (
+                  <RadarIcon className="avatar-svg" />
+                ) : (
+                  <AntigravityIcon className="avatar-svg" />
+                )}
+              </span>
             </div>
-          </div>
 
-          {replyMode === 'folded' ? (
-            <button
-              type="button"
-              className="crd-folded-preview"
-              onClick={() => setReplyMode('expanded')}
-            >
-              <span className="crd-folded-text">{previewLine(turn.finalReply)}</span>
-              <span className="crd-folded-meta">{replyLineCount} lines · Unfold</span>
-            </button>
-          ) : (
-            <div className={`crd-msg-body ${replyMode === 'clamped' ? 'is-clamped' : ''}`}>
-              <MarkdownText
-                text={turn.finalReply}
-                onOpenLink={onOpenLink}
-                onCopyCode={(code) => onCopyText(code, 'code block')}
-              />
-              {replyMode === 'clamped' && (
-                <div className="crd-clamp-fade crd-clamp-fade-reply">
-                  <button
-                    type="button"
-                    className="crd-clamp-btn"
-                    onClick={() => setReplyMode('expanded')}
-                  >
-                    Unfold full answer ({replyLineCount} lines) ▾
-                  </button>
+            <div className="bubble-dispatch bubble-right">
+              {promptMode === 'folded' ? (
+                <button
+                  type="button"
+                  className="crd-folded-preview"
+                  onClick={() => setPromptMode('expanded')}
+                >
+                  <span className="crd-folded-text">{previewLine(turn.prompt)}</span>
+                  <span className="crd-folded-meta">{promptLineCount} lines · Unfold</span>
+                </button>
+              ) : (
+                <div className={`crd-msg-body ${promptMode === 'clamped' ? 'is-clamped' : ''}`}>
+                  <MarkdownText
+                    text={turn.prompt}
+                    onOpenLink={onOpenLink}
+                    onCopyCode={(code) => onCopyText(code, 'code block')}
+                  />
+                  {promptMode === 'clamped' && (
+                    <div className="crd-clamp-fade crd-clamp-fade-bubble">
+                      <button
+                        type="button"
+                        className="crd-clamp-btn"
+                        onClick={() => setPromptMode('expanded')}
+                      >
+                        Unfold full message ({promptLineCount} lines) ▾
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
+          </div>
         </div>
-      )}
 
-      {turn.errorMessage && <div className="crd-error-banner">{turn.errorMessage}</div>}
-
-      {turn.filesTouched.length > 0 && (
-        <div className="crd-files-strip">
-          {turn.filesTouched.map((file) => (
-            <button
-              key={file.path}
-              type="button"
-              className="crd-file-pill"
-              title={`Open ${file.path}`}
-              onClick={() => onOpenFile(file)}
-            >
-              <span className={`crd-file-action ${file.action}`}>
-                {file.action === 'created' ? 'A' : file.action === 'deleted' ? 'D' : 'M'}
-              </span>
-              <span className="crd-file-name">{file.displayPath}</span>
-              {(file.additions !== undefined || file.deletions !== undefined) && (
-                <span className="crd-diff-nums">
-                  {file.additions ? <span className="add">+{file.additions}</span> : null}
-                  {file.deletions ? <span className="del">-{file.deletions}</span> : null}
+        {/* 2. Left-Aligned Executor Editorial Column (Codex / Dragon) */}
+        {hasDragonSection && (
+          <div className="msg-row from-left">
+            <div className="msg-col codex-col">
+              <div className="speaker-line">
+                <span className="avatar avatar-cx">
+                  <CodexIcon className="avatar-svg" />
                 </span>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-    </article>
-  );
-});
+                <span className="speaker-name">Codex</span>
+                {model && <span className="model-tag">{model}</span>}
+                {isRunning && (
+                  <span className="live-chip">
+                    <span className="pulse-dot" />
+                    <span>Running</span>
+                  </span>
+                )}
+                {turn.status === 'queued' && <span className="round-tag">Queued</span>}
+                {turn.status === 'interrupted' && <span className="step-pill st-run">Stopped</span>}
+                {turn.status === 'failed' && <span className="step-pill st-err">Failed</span>}
+              </div>
+
+              <div className="exec-content exec-align-left">
+                {/* Token & Cache Usage Line (matching screenshot `▸ 本轮合计 18.3k tokens, 缓存占比 82%`) */}
+                {tokenLine && (
+                  <div className="token-summary-wrap">
+                    <button
+                      type="button"
+                      className="token-summary-btn"
+                      onClick={() => setTokenExpanded((v) => !v)}
+                    >
+                      <span>{tokenExpanded ? '▾' : '▸'}</span>
+                      <span>{tokenLine.headline}</span>
+                    </button>
+                    {tokenExpanded && <div className="token-summary-detail">{tokenLine.details}</div>}
+                  </div>
+                )}
+
+                {/* Auto-Detected Live Training / Download Progress Bar for this Turn */}
+                {turn.liveProgress && (
+                  <ProgressCard
+                    title={turn.liveProgress.label || 'Live command progress'}
+                    kind={
+                      turn.liveProgress.unit === 'GB' ||
+                      turn.liveProgress.unit === 'MB' ||
+                      turn.liveProgress.unit === 'KB' ||
+                      turn.liveProgress.unit === 'B' ||
+                      Boolean(turn.liveProgress.rateText && /B\/s/i.test(turn.liveProgress.rateText))
+                        ? 'download'
+                        : 'training'
+                    }
+                    status={isRunning ? 'running' : turn.status === 'completed' ? 'completed' : 'stopped'}
+                    progress={turn.liveProgress}
+                    compact
+                  />
+                )}
+
+                {/* Collapsible Thinking Drawer (Reasoning + Intermediate Updates) — Folded by Default */}
+                {thinkingItems.length > 0 && (
+                  <div className="trace-drawer trace-thinking">
+                    <button
+                      type="button"
+                      className="trace-summary"
+                      data-complete="true"
+                      onClick={() => setThinkingExpanded((v) => !v)}
+                    >
+                      <span className="trace-icon">
+                        <SparkleIcon />
+                      </span>
+                      <span className="trace-label">
+                        Thinking · {thinkSummary}
+                      </span>
+                      <span className="trace-chevron">{thinkingExpanded ? '▴' : '▾'}</span>
+                    </button>
+
+                    {thinkingExpanded && (
+                      <div className="trace-body">
+                        {thinkingItems.map((evt) => (
+                          <div key={evt.seq} className="step step-note">
+                            <div className="step-text">
+                              <MarkdownText
+                                text={evt.detail ?? evt.summary}
+                                className="crd-md-subtle"
+                                onOpenLink={onOpenLink}
+                                onCopyCode={(code) => onCopyText(code, 'code block')}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Collapsible Execution Trail Drawer (Vertical Terracotta Dot-Line) — Folded by Default */}
+                {(execItems.length > 0 || isRunning) && (
+                  <div className={`trace-drawer ${isRunning ? 'is-running' : ''}`}>
+                    <button
+                      type="button"
+                      className="trace-summary"
+                      data-complete={isRunning ? undefined : 'true'}
+                      onClick={() => setExecExpanded((v) => !v)}
+                    >
+                      <span className="trace-icon">
+                        {isRunning ? <span className="crd-spinner" /> : '✦'}
+                      </span>
+                      <span className="trace-label">
+                        {isRunning
+                          ? `Execution running · ${execSummary || 'working…'}`
+                          : `Execution complete · ${execSummary}`}
+                      </span>
+                      {!isRunning && turn.status === 'completed' && (
+                        <span className="success-tick" aria-label="Completed">
+                          <CheckIcon />
+                        </span>
+                      )}
+                      <span className="trace-chevron">{execExpanded ? '▴' : '▾'}</span>
+                    </button>
+
+                    {isRunning && (
+                      <div className="running-bar-wrap">
+                        <div className="running-bar-fill" />
+                      </div>
+                    )}
+
+                    {execExpanded && (
+                      <div className="trace-body">
+                        {execItems.length === 0 ? (
+                          <div className="step-wait">Waiting for Codex tool calls…</div>
+                        ) : (
+                          execItems.map((evt) => {
+                            const isCmd = evt.kind === 'command';
+                            const isFile = evt.kind === 'file_change';
+                            const hasDetail = Boolean(evt.detail && evt.detail.trim().length > 0);
+                            const isOpen = Boolean(expandedOutputs[evt.seq]);
+
+                            if (isFile) {
+                              const primaryFile = evt.files?.[0];
+                              const kindInfo = formatFileKindLabel(primaryFile?.action ?? 'modified');
+                              return (
+                                <div key={evt.seq} className="step">
+                                  <div className={`step-box ${isOpen ? 'is-open' : ''}`}>
+                                    <div className="step-summary-row">
+                                      <span className={`file-kind ${kindInfo.cls}`}>{kindInfo.label}</span>
+                                      <button
+                                        type="button"
+                                        className="file-name-btn"
+                                        title={primaryFile ? `Open ${primaryFile.path}` : evt.summary}
+                                        onClick={() => {
+                                          if (primaryFile) onOpenFile(primaryFile);
+                                        }}
+                                      >
+                                        {primaryFile ? primaryFile.displayPath : evt.summary}
+                                      </button>
+                                      {hasDetail && (
+                                        <button
+                                          type="button"
+                                          className="diff-hint-btn"
+                                          onClick={() => toggleOutput(evt.seq)}
+                                        >
+                                          {isOpen ? 'Hide diff ▴' : 'View diff ▾'}
+                                        </button>
+                                      )}
+                                    </div>
+                                    {isOpen && hasDetail && (
+                                      <div className="step-detail-panel">
+                                        <DiffView diff={evt.detail!} />
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            if (isCmd) {
+                              const cmdText = evt.command || evt.summary;
+                              const isCmdRunning = evt.status === 'in_progress';
+                              const pillCls = isCmdRunning
+                                ? 'st-run'
+                                : evt.exitCode === 0
+                                  ? 'st-ok'
+                                  : 'st-err';
+                              const pillText = isCmdRunning
+                                ? 'Running'
+                                : evt.exitCode === 0
+                                  ? 'Passed'
+                                  : evt.exitCode !== undefined
+                                    ? `Exit ${evt.exitCode}`
+                                    : 'Done';
+
+                              return (
+                                <div key={evt.seq} className="step">
+                                  <div className={`step-box ${isOpen ? 'is-open' : ''}`}>
+                                    <button
+                                      type="button"
+                                      className="step-summary-row step-summary-btn"
+                                      onClick={() => hasDetail && toggleOutput(evt.seq)}
+                                    >
+                                      <span className="step-icon mono">$</span>
+                                      <span className="cmd-preview">{cmdText}</span>
+                                      <span className={`step-pill ${pillCls}`}>{pillText}</span>
+                                    </button>
+                                    {isCmdRunning && (
+                                      <div className="command-progress is-waiting">
+                                        <div className="command-track">
+                                          <i />
+                                        </div>
+                                        <span className="command-percent">…</span>
+                                      </div>
+                                    )}
+                                    {isOpen && hasDetail && (
+                                      <div className="step-detail-panel">
+                                        <div className="step-detail-actions">
+                                          <button
+                                            type="button"
+                                            className="crd-copy-mini"
+                                            onClick={() => onCopyText(evt.detail!, 'Command output')}
+                                          >
+                                            <CopyIcon />
+                                            <span>Copy output</span>
+                                          </button>
+                                        </div>
+                                        <pre className="step-out">{evt.detail}</pre>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div key={evt.seq} className={`step step-note ${evt.kind === 'error' ? 'step-err-note' : ''}`}>
+                                {evt.kind === 'error' && <AlertIcon className="crd-icon-xs" />}
+                                <div className="step-text">{evt.summary}</div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Elevated Final Answer Card (matching exact white card + terracotta notch) */}
+                {turn.finalReply && (
+                  <div className="reply-card">
+                    <div className="reply-card-tools">
+                      <button
+                        type="button"
+                        className="crd-fold-btn"
+                        title={replyMode === 'expanded' ? 'Fold reply' : 'Unfold full reply'}
+                        onClick={() => setReplyMode(replyMode === 'expanded' ? 'folded' : 'expanded')}
+                      >
+                        {replyMode === 'expanded' ? '▾ Fold' : '▸ Unfold'}
+                      </button>
+                      <button
+                        type="button"
+                        className="crd-copy-mini"
+                        title="Copy final answer"
+                        onClick={() => onCopyText(turn.finalReply!, 'Final answer')}
+                      >
+                        <CopyIcon />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+
+                    {replyMode === 'folded' ? (
+                      <button
+                        type="button"
+                        className="crd-folded-preview"
+                        onClick={() => setReplyMode('expanded')}
+                      >
+                        <span className="crd-folded-text">{previewLine(turn.finalReply)}</span>
+                        <span className="crd-folded-meta">{replyLineCount} lines · Unfold</span>
+                      </button>
+                    ) : (
+                      <div className={`crd-msg-body rich-body ${replyMode === 'clamped' ? 'is-clamped' : ''}`}>
+                        <MarkdownText
+                          text={turn.finalReply}
+                          onOpenLink={onOpenLink}
+                          onCopyCode={(code) => onCopyText(code, 'code block')}
+                        />
+                        {replyMode === 'clamped' && (
+                          <div className="crd-clamp-fade crd-clamp-fade-reply">
+                            <button
+                              type="button"
+                              className="crd-clamp-btn"
+                              onClick={() => setReplyMode('expanded')}
+                            >
+                              Unfold full answer ({replyLineCount} lines) ▾
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {turn.filesTouched.length > 0 && (
+                      <div className="touched-row">
+                        {turn.filesTouched.map((file) => (
+                          <button
+                            key={file.path}
+                            type="button"
+                            className="touched-chip"
+                            title={`Open ${file.path}`}
+                            onClick={() => onOpenFile(file)}
+                          >
+                            <span className={`crd-file-action ${file.action}`}>
+                              {file.action === 'created' ? 'A' : file.action === 'deleted' ? 'D' : 'M'}
+                            </span>
+                            <span className="crd-file-name">{file.displayPath}</span>
+                            {(file.additions !== undefined || file.deletions !== undefined) && (
+                              <span className="crd-diff-nums">
+                                {file.additions ? <span className="add">+{file.additions}</span> : null}
+                                {file.deletions ? <span className="del">-{file.deletions}</span> : null}
+                              </span>
+                            )}
+                            <OpenFileIcon className="touched-open-ic" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {turn.errorMessage && <div className="crd-error-banner">{turn.errorMessage}</div>}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  },
+);

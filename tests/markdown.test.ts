@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MarkdownText } from '../src/ui/components/MarkdownText.js';
+import { JobProgressTray, ProgressCard } from '../src/ui/components/ProgressCard.js';
 import { TurnCard, isLongMessage } from '../src/ui/components/TurnCard.js';
 
 describe('MarkdownText GFM rendering', () => {
@@ -200,5 +201,70 @@ describe('MarkdownText GFM rendering', () => {
     expect(html).not.toContain('SECRET_REASONING_BODY');
     expect(html).not.toContain('INTERMEDIATE_COMMENTARY_BODY');
     expect(html).not.toContain('env | grep -i proxy');
+  });
+
+  it('renders ProgressCard and JobProgressTray with percentage, fraction, rate, ETA, and ML metrics', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ProgressCard, {
+        title: 'PPO Policy Training',
+        kind: 'training',
+        status: 'running',
+        progress: {
+          percent: 64.5,
+          current: 645,
+          total: 1000,
+          unit: 'step',
+          stage: 'Epoch 4/10',
+          rateText: '3.6 it/s',
+          elapsedSeconds: 180,
+          etaSeconds: 98,
+          metrics: { loss: '0.142', reward: '+18.4' },
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        },
+      }),
+    );
+
+    expect(html).toContain('Training');
+    expect(html).toContain('PPO Policy Training');
+    expect(html).toContain('Epoch 4/10');
+    expect(html).toContain('64.5%');
+    expect(html).toContain('645 / 1,000 step');
+    expect(html).toContain('3.6 it/s');
+    expect(html).toContain('Elapsed 3m 00s');
+    expect(html).toContain('ETA ~1m 38s left');
+    expect(html).toContain('loss');
+    expect(html).toContain('0.142');
+    expect(html).toContain('reward');
+    expect(html).toContain('+18.4');
+
+    const trayHtml = renderToStaticMarkup(
+      React.createElement(JobProgressTray, {
+        jobs: [
+          {
+            id: 'job-1',
+            title: 'Download Weights',
+            kind: 'download',
+            status: 'running',
+            startedAt: '2026-12-26T00:00:00.000Z',
+            updatedAt: '2026-12-26T00:00:10.000Z',
+            progress: {
+              percent: 50,
+              current: 2.1,
+              total: 4.2,
+              unit: 'GB',
+              rateText: '45.2 MB/s',
+              etaSeconds: 46,
+              updatedAt: '2026-12-26T00:00:10.000Z',
+            },
+          },
+        ],
+        onDismissJob: () => {},
+      }),
+    );
+
+    expect(trayHtml).toContain('1 tracked job');
+    expect(trayHtml).toContain('Download Weights');
+    expect(trayHtml).toContain('50%');
+    expect(trayHtml).toContain('~46s left');
   });
 });

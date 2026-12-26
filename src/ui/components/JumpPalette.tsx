@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { RunSummary } from '../../shared/types.js';
-import { BranchIcon, CloseIcon, PlusIcon, RadarIcon, RefreshIcon, SearchIcon } from './Icons.js';
+import { BranchIcon, CloseIcon, GaugeIcon, PlusIcon, RadarIcon, RefreshIcon, SearchIcon } from './Icons.js';
 
 interface JumpPaletteProps {
   open: boolean;
@@ -9,6 +9,7 @@ interface JumpPaletteProps {
   onClose: () => void;
   onSelectRun: (runId: string) => void;
   onNewPod: () => void;
+  onTrackJob: () => void;
   onRefresh: () => void;
   onOpenReview: () => void;
 }
@@ -31,6 +32,7 @@ export const JumpPalette: React.FC<JumpPaletteProps> = ({
   onClose,
   onSelectRun,
   onNewPod,
+  onTrackJob,
   onRefresh,
   onOpenReview,
 }) => {
@@ -57,6 +59,17 @@ export const JumpPalette: React.FC<JumpPaletteProps> = ({
         onRun: () => {
           onClose();
           onNewPod();
+        },
+      },
+      {
+        id: 'act-track',
+        group: 'Actions',
+        label: 'Track Training / Download Progress',
+        sublabel: 'Attach a progress bar with live ETA and log-file tailing',
+        badge: 'ETA',
+        onRun: () => {
+          onClose();
+          onTrackJob();
         },
       },
       {
@@ -115,7 +128,7 @@ export const JumpPalette: React.FC<JumpPaletteProps> = ({
         (item.sublabel && item.sublabel.toLowerCase().includes(q)) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [runs, activeRunId, query, onClose, onSelectRun, onNewPod, onRefresh, onOpenReview]);
+  }, [runs, activeRunId, query, onClose, onSelectRun, onNewPod, onTrackJob, onRefresh, onOpenReview]);
 
   useEffect(() => {
     setSelectedIndex((idx) => Math.min(idx, Math.max(0, items.length - 1)));
@@ -176,9 +189,19 @@ export const JumpPalette: React.FC<JumpPaletteProps> = ({
               >
                 <span className="crd-palette-icon">
                   {item.status ? (
-                    <span className={`crd-pod-dot ${item.status}`} />
+                    <span
+                      className={`status-dot ${
+                        item.status === 'running'
+                          ? 'running'
+                          : item.status === 'error'
+                            ? 'error'
+                            : 'done'
+                      }`}
+                    />
                   ) : item.id === 'act-new' ? (
                     <PlusIcon />
+                  ) : item.id === 'act-track' ? (
+                    <GaugeIcon className="crd-icon-xs" />
                   ) : item.id === 'act-refresh' ? (
                     <RefreshIcon className="crd-icon-xs" />
                   ) : (

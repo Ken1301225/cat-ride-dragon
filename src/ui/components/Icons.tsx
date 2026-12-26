@@ -4,16 +4,94 @@ interface IconProps {
   className?: string;
 }
 
-export const BrandIcon: React.FC<IconProps> = ({ className = 'crd-icon' }) => (
+/** 4-point Antigravity gradient sparkle emblem */
+export const AntigravityIcon: React.FC<IconProps> = ({ className = 'crd-icon' }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="agSparkGrad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#4285F4" />
+        <stop offset="48%" stopColor="#34A853" />
+        <stop offset="76%" stopColor="#FBBC05" />
+        <stop offset="100%" stopColor="#EA4335" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M12 2.4C12.8 7.5 16.5 11.2 21.6 12C16.5 12.8 12.8 16.5 12 21.6C11.2 16.5 7.5 12.8 2.4 12C7.5 11.2 11.2 7.5 12 2.4Z"
+      fill="url(#agSparkGrad)"
+    />
+  </svg>
+);
+
+/** Crisp Codex / OpenAI geometric knot emblem */
+export const CodexIcon: React.FC<IconProps> = ({ className = 'crd-icon' }) => (
   <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <path
-      d="M4 17.5C5.6 12 9.5 8.6 15.6 8.2C17.8 8 19.4 9.1 20.4 10.8C18.3 10.7 17 11.6 16.5 13.1C18.2 13.5 19.7 14.8 20.4 16.6C17.5 16.9 14.9 18.2 12.7 19.8C9.6 19.5 6.6 18.8 4 17.5Z"
+      d="M11.1 3.6a4.1 4.1 0 0 1 6.2 1.6 4.1 4.1 0 0 1 2.7 5.8 4.1 4.1 0 0 1-1.9 6.1 4.1 4.1 0 0 1-5.2 3.3 4.1 4.1 0 0 1-6.2-1.6A4.1 4.1 0 0 1 4 13a4.1 4.1 0 0 1 1.9-6.1 4.1 4.1 0 0 1 5.2-3.3Z"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.45"
       strokeLinejoin="round"
     />
     <path
-      d="M8.8 11.4V6.8L11.2 8.7H13.2L15.6 6.8V11.4"
+      d="M9.4 7.7 14.6 10.7v6M14.6 7.7 9.4 10.7v6M6.8 12.2l5.2 3 5.2-3"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const BrandIcon: React.FC<IconProps> = ({ className = 'crd-icon' }) => (
+  <AntigravityIcon className={className} />
+);
+
+export const CatIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
+  <AntigravityIcon className={className} />
+);
+
+export const DragonIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
+  <CodexIcon className={className} />
+);
+
+export const FolderIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3.1l1.5 1.5h5A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const ChevronRightIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M6 3.5L10.5 8L6 12.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const ArrowRightIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M3 8h9.5M9 4.5 12.5 8 9 11.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const CheckIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M3.2 8.4L6.4 11.6L12.8 4.8"
       stroke="currentColor"
       strokeWidth="1.7"
       strokeLinecap="round"
@@ -22,27 +100,46 @@ export const BrandIcon: React.FC<IconProps> = ({ className = 'crd-icon' }) => (
   </svg>
 );
 
-export const CatIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
+export const SunIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.4" />
     <path
-      d="M3 10.5V3.5L6 6H10L13 3.5V10.5C13 12.4 10.8 13.5 8 13.5C5.2 13.5 3 12.4 3 10.5Z"
+      d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"
       stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinejoin="round"
+      strokeWidth="1.3"
+      strokeLinecap="round"
     />
-    <circle cx="6.2" cy="9.2" r="0.9" fill="currentColor" />
-    <circle cx="9.8" cy="9.2" r="0.9" fill="currentColor" />
   </svg>
 );
 
-export const DragonIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
+export const MoonIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
   <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path
-      d="M2.5 11.8C3.7 7.8 6.5 5.3 10.8 5C12.3 4.9 13.4 5.7 14 6.8C12.6 6.8 11.7 7.4 11.4 8.5C12.6 8.8 13.5 9.7 14 11C12 11.2 10.2 12.1 8.7 13.2C6.5 13 4.3 12.5 2.5 11.8Z"
+      d="M12.8 9.8A5.2 5.2 0 1 1 6.2 3.2a4.2 4.2 0 0 0 6.6 6.6Z"
       stroke="currentColor"
       strokeWidth="1.4"
       strokeLinejoin="round"
     />
+  </svg>
+);
+
+export const SidebarToggleIcon: React.FC<IconProps> = ({ className = 'crd-icon-sm' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+  </svg>
+);
+
+export const GaugeIcon: React.FC<IconProps> = ({ className = 'crd-icon-xs' }) => (
+  <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M2.6 11.2a5.8 5.8 0 1 1 10.8 0"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+    />
+    <path d="M8 9.5l2.8-3.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <circle cx="8" cy="9.8" r="1.2" fill="currentColor" />
   </svg>
 );
 
